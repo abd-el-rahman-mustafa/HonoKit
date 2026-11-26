@@ -633,10 +633,49 @@ export function insertPdfPages(bytes: Uint8Array, at: number, other: Uint8Array,
     const list = pages ?? Array.from({ length: donor.countPages() }, (_, i) => i)
     assertPages(donor, list)
     importPages(doc, donor, list, at)
+    carryAttachments(doc, donor)
     return saveBytes(doc)
   } finally {
     free(doc, donor)
   }
+}
+
+/** The catalogue's file attachments (/Names /EmbeddedFiles), read safely (a looping tree stops). */
+function embeddedFiles(doc: PdfDoc): Array<[string, mupdf.PDFObject]> {
+  const names = doc.getTrailer().get('Root').get('Names')
+  if (!names.isDictionary()) return []
+  const out: Array<[string, mupdf.PDFObject]> = []
+  for (const [key, spec] of nameTree(names.get('EmbeddedFiles'))) if (key.isString() && spec.isDictionary()) out.push([key.asString(), spec])
+  return out
+}
+
+/** "notes.txt" taken → "notes (2).txt", then "notes (3).txt"… */
+function freeName(name: string, taken: Map<string, unknown>): string {
+  if (!taken.has(name)) return name
+  const dot = name.lastIndexOf('.')
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+  let n = 2
+  while (taken.has(`${stem} (${n})${ext}`)) n++
+  return `${stem} (${n})${ext}`
+}
+
+/**
+ * Copies `donor`'s file attachments into `doc`, as Acrobat's Insert Pages and Combine Files keep
+ * them: pages alone left attachments stored only in the catalogue behind. The document's own stay
+ * as they are; an incoming one whose name is taken gets " (2)", " (3)"… before its extension.
+ * Nothing is rewritten when the donor has none. Other name trees (/Dests…) are left as they are.
+ */
+function carryAttachments(doc: PdfDoc, donor: PdfDoc): void {
+  const incoming = embeddedFiles(donor)
+  if (!incoming.length) return
+  const files = new Map<string, mupdf.PDFObject>(embeddedFiles(doc))
+  const graft = doc.newGraftMap()
+  for (const [name, spec] of incoming) {
+    // A file specification never needs a page; one that leads to the page tree would copy it along.
+    if (refersToPage(spec)) continue
+    files.set(freeName(name, files), graft.graftObject(spec))
+  }
+  doc._rewriteEmbeddedFiles(Object.fromEntries(files))
 }
 
 // --- Pages from another document, with their annotations -----------------------------------------
@@ -951,6 +990,7 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
         try {
           assertCanTakePages(src)
           importPages(out, src, Array.from({ length: src.countPages() }, (_, p) => p), out.countPages())
+          carryAttachments(out, src)
           if (i === 0) copyMetadata(src, out)
           standards.push(readPrintStandard(src))
         } finally {
