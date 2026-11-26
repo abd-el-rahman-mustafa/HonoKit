@@ -100,6 +100,16 @@ function fontFile(dict: mupdf.PDFObject): { bytes: Uint8Array; kind: 'truetype' 
 }
 
 /**
+ * A font an OCR tool made for its invisible text layer (Tesseract and PDFium's GlyphlessFont,
+ * Adobe's HiddenHorzOCR and HiddenVertOCR): its letter map and widths look complete, so the text
+ * can be selected and searched, but every letter is drawn with one empty or rectangle glyph. New
+ * visible text written with it would show as boxes, so it is never reused; a similar font is.
+ */
+export function isOcrPlaceholder(baseFont: string): boolean {
+  return /^(glyphless(font)?|hidden(horz|vert)ocr)$/i.test(baseFont.replace(/^[A-Z]{6}\+/, ''))
+}
+
+/**
  * Whether new text can be drawn with the file through pdf-lib: fontkit reads it and its letter map
  * is Unicode. Subsets often map private codes instead (a Mac 1,0 or symbol 3,0 table where "M" is
  * code 1): drawing with those gives empty or wrong letters, so they are not reused.
@@ -133,7 +143,7 @@ export function documentFonts(doc: PdfDoc, pages?: number[]): DocFont[] {
         family,
         embedded: !!file,
         subset,
-        reusable: !!file && (file.kind === 'truetype' || file.kind === 'opentype') && readable(file.bytes),
+        reusable: !!file && !isOcrPlaceholder(entry.baseFont) && (file.kind === 'truetype' || file.kind === 'opentype') && readable(file.bytes),
         installed: installedFamily(family) ?? (isStandardFamily(family) && !file ? family : null)
       })
     }
@@ -150,7 +160,7 @@ export function embeddedFaces(doc: PdfDoc, pageIndex: number, family: string): A
   const out: Array<{ bold: boolean; italic: boolean; bytes: Uint8Array; kind: 'truetype' | 'opentype' }> = []
   const seen = new Set<string>()
   for (const e of pageFonts(doc, pageIndex)) {
-    if (compact(familyOf(e.baseFont)) !== want) continue
+    if (compact(familyOf(e.baseFont)) !== want || isOcrPlaceholder(e.baseFont)) continue
     const n = e.baseFont.toLowerCase()
     const bold = /bold|black|heavy|semibold/.test(n)
     const italic = /italic|oblique/.test(n)
@@ -170,7 +180,7 @@ export function embeddedFaces(doc: PdfDoc, pageIndex: number, family: string): A
  */
 export function embeddedFont(doc: PdfDoc, pageIndex: number, family: string, bold: boolean, italic: boolean): Uint8Array | null {
   const want = compact(family)
-  const candidates = pageFonts(doc, pageIndex).filter((e) => compact(familyOf(e.baseFont)) === want)
+  const candidates = pageFonts(doc, pageIndex).filter((e) => compact(familyOf(e.baseFont)) === want && !isOcrPlaceholder(e.baseFont))
   const score = (e: FontEntry): number => {
     const n = e.baseFont.toLowerCase()
     return (/bold|black|heavy|semibold/.test(n) === bold ? 2 : 0) + (/italic|oblique/.test(n) === italic ? 1 : 0)
