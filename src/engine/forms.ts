@@ -326,6 +326,9 @@ async function drawTextField(doc: PdfDoc, widget: mupdf.PDFObject, value: string
  *   change to such a form, it drops the XFA; so do we (`dropXfa`).
  * - `dynamic`: XFA only (no fields, or /NeedsRendering): the pages hold only a "please wait"
  *   placeholder that Adobe's readers replace by laying the form out. We cannot show or fill it.
+ *   Also a form whose configuration says `dynamicRender` is `required`: some programs save such a
+ *   form with its pages drawn and keep only the signature boxes as fields, yet Acrobat still lays
+ *   it out from the XFA, so the drawn pages hold nothing to fill and the XFA must not be dropped.
  */
 export function xfaKind(doc: PdfDoc): 'dynamic' | 'hybrid' | null {
   try {
@@ -337,10 +340,59 @@ export function xfaKind(doc: PdfDoc): 'dynamic' | 'hybrid' | null {
     const fields = acro.get('Fields')
     const needsRendering = root.get('NeedsRendering')
     if ((needsRendering.isBoolean() && needsRendering.asBoolean()) || !fields.isArray() || fields.length === 0) return 'dynamic'
-    return 'hybrid'
+    return requiresDynamicRender(xfa) ? 'dynamic' : 'hybrid'
   } catch {
     return null
   }
+}
+
+/** Largest XFA packet read when looking for the configuration (a form's config is a few KB). */
+const MAX_XFA_CONFIG = 4 << 20
+
+/**
+ * True when the XFA configuration packet says `<dynamicRender>required</dynamicRender>` under
+ * config/acrobat/acrobat7 (what Designer writes for a dynamic form; `forbidden` for a static one).
+ * Only the configuration packet is read, never the same element in the template or data; a
+ * malformed or oversized packet counts as not required.
+ */
+function requiresDynamicRender(xfa: mupdf.PDFObject): boolean {
+  let config: string | undefined
+  if (xfa.isArray()) {
+    for (let i = 0; i + 1 < xfa.length; i += 2) {
+      const name = xfa.get(i)
+      const packet = xfa.get(i + 1)
+      if (name.isString() && name.asString() === 'config' && packet.isStream()) {
+        config = streamText(packet)
+        break
+      }
+    }
+  } else if (xfa.isStream()) {
+    const all = streamText(xfa)
+    config = all
+  }
+  if (config === undefined) return false
+  const acrobat7 = element(element(element(config, 'config') ?? '', 'acrobat') ?? '', 'acrobat7')
+  const value = acrobat7 === undefined ? undefined : element(acrobat7, 'dynamicRender')
+  return value?.trim() === 'required'
+}
+
+function streamText(stream: mupdf.PDFObject): string | undefined {
+  const buf = stream.readStream()
+  try {
+    return buf.getLength() > MAX_XFA_CONFIG ? undefined : buf.asString()
+  } finally {
+    buf.destroy()
+  }
+}
+
+/** The inner text of the first `<name …>…</name>` element (any namespace prefix), or undefined. */
+function element(xml: string, name: string): string | undefined {
+  const open = new RegExp(`<(?:[A-Za-z_][\\w.-]*:)?${name}(?=[\\s/>])[^>]*>`).exec(xml)
+  if (!open) return undefined
+  const start = open.index + open[0].length
+  if (open[0].endsWith('/>')) return ''
+  const close = new RegExp(`</(?:[A-Za-z_][\\w.-]*:)?${name}\\s*>`).exec(xml.slice(start))
+  return close ? xml.slice(start, start + close.index) : undefined
 }
 
 /** Removes the XFA form (and /NeedsRendering), leaving the AcroForm fields; true if there was one. */

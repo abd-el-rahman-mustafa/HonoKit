@@ -88,7 +88,7 @@ export interface DocInfo {
   hasOpenPassword: boolean
   bytes: number
   meta: { title: string; author: string; subject: string; keywords: string }
-  /** An XFA form: `dynamic` cannot be shown or filled here (only its placeholder page shows). */
+  /** An XFA form: `dynamic` cannot be shown or filled here (only the pages the file saved show). */
   xfa?: 'dynamic' | 'hybrid'
 }
 
