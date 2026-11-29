@@ -1151,6 +1151,8 @@ const en = {
   'job.opening': 'Opening {name}…',
   'search.stop': 'Stop searching',
   'error.io': 'The file could not be read or written.',
+  'error.saveInPlaceRefused': '“{name}” could not be replaced: it may be read-only or open in another program. The file and your changes are kept; save a copy with Save as…',
+  'error.saveRefused': '“{name}” could not be saved there. Your changes are kept; choose another place with Save as…',
   'error.internal': 'Something went wrong: {message}',
   engineRestarted: 'The document engine stopped and was restarted. Open documents were closed; unsaved changes are lost.',
 
@@ -2363,6 +2365,8 @@ const ar: Record<Key, string> = {
   'job.opening': 'جارٍ فتح {name}…',
   'search.stop': 'إيقاف البحث',
   'error.io': 'تعذّرت قراءة الملف أو كتابته.',
+  'error.saveInPlaceRefused': 'تعذّر استبدال «{name}»: قد يكون للقراءة فقط أو مفتوحًا في برنامج آخر. بقي الملف وتعديلاتك كما هي؛ احفظ نسخة بـ«حفظ باسم…».',
+  'error.saveRefused': 'تعذّر حفظ «{name}» هناك. بقيت تعديلاتك كما هي؛ اختر مكانًا آخر بـ«حفظ باسم…».',
   'error.internal': 'حدث خطأ: {message}',
   engineRestarted: 'توقف محرك المستندات وأُعيد تشغيله. أُغلقت المستندات المفتوحة وفُقدت التغييرات غير المحفوظة.',
 

@@ -793,8 +793,18 @@ export async function save(id: string, as = false): Promise<boolean> {
   } else if (copy) {
     path = await window.api.copyPath(view.info.path!, get().settings?.saveFolder || undefined)
   }
-  const info = await busy(t('save'), async () => unwrap(await window.api.save(id, path)))
-  if (!info) return false
+  let refused = false
+  const info = await busy(t('save'), async () => {
+    const result = await window.api.save(id, path)
+    // The file system refused: the message says how to keep the work, and the toast offers Save as.
+    if (!result.ok && (result.error.key === 'error.saveInPlaceRefused' || result.error.key === 'error.saveRefused')) {
+      refused = true
+      toast('error', messageFor(new Failure(result.error)), { label: t('saveAs'), run: () => void save(id, true) })
+      return undefined
+    }
+    return unwrap(result)
+  })
+  if (refused || !info) return false
   if (copy) copied.add(id)
   putDoc(info, false)
   await refreshSettings()

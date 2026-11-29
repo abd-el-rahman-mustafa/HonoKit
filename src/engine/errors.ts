@@ -12,6 +12,8 @@ export type PdfErrorCode =
   /** The change would rewrite a digitally signed file and break its signatures. */
   | 'signed'
   | 'cancelled'
+  /** The file system refused to read or write a file (read-only, in use, no room, no access). */
+  | 'io'
 
 /** An error the interface can explain to a person; anything else is a bug. */
 export class PdfError extends Error {

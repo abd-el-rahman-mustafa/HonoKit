@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { sniff } from '@engine/img/sniff'
 import { openBytes, pagesAsPng } from '@engine/img/picture'
 import { basename, dirname, extname, join } from 'node:path'
-import { writeStaged } from './staging'
+import { saveRefusal, writeStaged } from './staging'
 import { diffWords, pdfWords, textWords } from '@engine/compare'
 import { exportOffice, type OfficeFormat } from '@engine/office'
 import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@engine/docfonts'
@@ -408,7 +408,11 @@ export class Sessions {
     // Through a temporary file created exclusively under a random name: a failed save (disk full,
     // the file open in another program) leaves nothing behind (P9), and a file or link planted at
     // the temporary name is never written through (§82).
-    await writeStaged(target, out)
+    try {
+      await writeStaged(target, out)
+    } catch (error) {
+      throw saveRefusal(error, target, target === s.path)
+    }
     s.path = target
     s.name = basename(target)
     s.savedStamp = s.stamp
