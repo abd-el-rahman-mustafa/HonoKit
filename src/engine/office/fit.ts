@@ -135,7 +135,11 @@ function boxFor(b: ParagraphBlock, lines: LineBlock[]): TextBox {
   // Offsets of each line's start from the box's start edge (the second line's, for a first-line indent).
   const ref = lines.length > 1 ? startOf(lines[1]!, rtl) : startOf(lines[0]!, rtl)
   const offsets = lines.map((l, i) => (i === 0 ? (rtl ? ref - startOf(l, rtl) : startOf(l, rtl) - ref) : 0))
-  const firstIndent = Math.abs(offsets[0]!) < Math.max(1, size * 0.15) ? 0 : offsets[0]!
+  // Lines kept with breaks still start where they did: the lines after the first sit at the paragraph's
+  // indent, so a first line hanging out (a bullet typed into the text) or indented keeps its place.
+  const startAligned = b.alignment === 'start' || b.alignment === 'justify'
+  // An indent is measured from the start edge: lines hanging from the other edge or centred have none.
+  const firstIndent = !startAligned || Math.abs(offsets[0]!) < Math.max(1, size * 0.15) ? 0 : offsets[0]!
   const anyArabic = lines.some((l) => l.runs.some((r) => ARABIC.test(r.text)))
   const words = lines.map(wordsOf)
   const measured = words.every((w): w is Word[] => w !== null)
@@ -149,9 +153,6 @@ function boxFor(b: ParagraphBlock, lines: LineBlock[]): TextBox {
     if (Math.abs(s) < size * 0.004) return 0
     return Math.max(-size * 0.08, Math.min(size * 0.5, s))
   }
-  // Lines kept with breaks still start where they did: the lines after the first sit at the paragraph's
-  // indent, so a first line hanging out (a bullet typed into the text) or indented keeps its place.
-  const startAligned = b.alignment === 'start' || b.alignment === 'justify'
   const keptIndent = startAligned ? firstIndent : 0
   const lineBox = (wrapWidth: number, spacing: number[]): TextBox => {
     const left = align === 'right' ? x1 - wrapWidth : align === 'centre' ? (x0 + x1) / 2 - wrapWidth / 2 : x0

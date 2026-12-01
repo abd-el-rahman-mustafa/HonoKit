@@ -14,6 +14,7 @@ import {
   ImageRun,
   LineRuleType,
   OverlapType,
+  CharacterSet,
   Packer,
   PageNumber,
   Paragraph,
@@ -38,7 +39,7 @@ import type { Rule } from './scene'
 import { directedRuns, type DirectedRun } from './bidiruns'
 import { EMU, hex, shapeParts, svgExtension } from './drawingml'
 import { joinedRuns, linkTrimmed, textBoxes, type TextBox } from './fit'
-import { fontsFor } from './fonts'
+import { fontsFor, keptFontsUsed } from './fonts'
 
 /**
  * The model as a Word document, two ways (Acrobat's two):
@@ -98,8 +99,8 @@ function styledRun(r: StyleRun | DirectedRun, extra: Partial<IRunOptions>): Text
     // Bold as drawn: the run's, or its font's SemiBold and heavier (fonts.ts weightOf).
     bold: fonts.latinBold,
     boldComplexScript: fonts.arabicBold,
-    italics: r.italic,
-    italicsComplexScript: r.italic,
+    italics: fonts.latinItalic,
+    italicsComplexScript: fonts.arabicItalic,
     size: half,
     sizeComplexScript: half,
     color: hex(r.colour),
@@ -116,7 +117,7 @@ const ALIGN = { start: AlignmentType.START, end: AlignmentType.END, centre: Alig
 const HEADINGS = [undefined, HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3] as const
 
 function paragraph(b: ParagraphBlock, pageBreakBefore = false): Paragraph {
-  const runs = directedRuns(b.runs.map((r, i) => (i === 0 && b.list === 'number' ? { ...r, text: `${b.marker} ${r.text}` } : r)), b.rtl).flatMap((r) => run(r))
+  const runs = directedRuns(b.runs.map((r, i) => (i === 0 && b.list === 'number' ? { ...r, text: `${b.marker} ${r.text}` } : r)), b.rtl, 'lrm').flatMap((r) => run(r))
   const indent = b.list ? { start: twips(18), hanging: twips(18) } : b.firstIndent > 0 ? { firstLine: twips(b.firstIndent) } : b.firstIndent < 0 ? { hanging: twips(-b.firstIndent) } : undefined
   return new Paragraph({
     children: runs,
@@ -326,10 +327,10 @@ const characterSpacing = (spacing: number | undefined): Partial<IRunOptions> => 
 /** A text box's runs: the paragraph's text when Word wraps it, else its lines with a break after each. */
 function boxRuns(b: ParagraphBlock, tb: TextBox): ParagraphChild[] {
   const out: ParagraphChild[] = []
-  if (tb.wrap) for (const r of directedRuns(joinedRuns(tb.lines), b.rtl)) out.push(...run({ ...r, tracking: 0 }, characterSpacing(tb.spacing[0])))
+  if (tb.wrap) for (const r of directedRuns(joinedRuns(tb.lines), b.rtl, 'lrm')) out.push(...run({ ...r, tracking: 0 }, characterSpacing(tb.spacing[0])))
   else
     tb.lines.forEach((l, i) =>
-      directedRuns(l.runs, b.rtl).forEach((r, k) => out.push(...run({ ...r, tracking: 0 }, { ...characterSpacing(tb.spacing[i]), ...(i > 0 && k === 0 ? { break: 1 } : {}) })))
+      directedRuns(l.runs, b.rtl, 'lrm').forEach((r, k) => out.push(...run({ ...r, tracking: 0 }, { ...characterSpacing(tb.spacing[i]), ...(i > 0 && k === 0 ? { break: 1 } : {}) })))
     )
   return out
 }
@@ -408,7 +409,9 @@ function cellParagraphs(cell: CellBlock, rules: CellRules): Paragraph[] {
     const top = tb.lines[0]!.baseline - wordBaselineIn(line)
     const left = Math.max(0, tb.left - box[0] - rules.left / 2)
     const right = Math.max(0, box[2] - rules.left / 2 - rules.right - (tb.left + tb.width))
-    const indent = indentOf(tb, p.rtl ? right : left, p.rtl ? left : right)
+    // Lines kept with breaks need no room on the side they grow toward (a substitute font is wider).
+    const grows = !tb.wrap && p.alignment !== 'centre' ? (p.alignment === 'end' ? 'start' : 'end') : null
+    const indent = indentOf(tb, grows === 'start' ? 0 : p.rtl ? right : left, grows === 'end' ? 0 : p.rtl ? left : right)
     out.push(
       new Paragraph({
         children: boxRuns(p, tb),
@@ -516,10 +519,30 @@ function exactPage(page: PageModel, d: Drawings): ISectionOptions {
   }
 }
 
+/** Settings that come before w:embedTrueTypeFonts in the schema (CT_Settings), in order. */
+const BEFORE_EMBED = ['writeProtection', 'view', 'zoom', 'removePersonalInformation', 'removeDateAndTime', 'doNotDisplayPageBoundaries', 'displayBackgroundShape', 'printPostScriptOverText', 'printFractionalCharacterWidth', 'printFormsData']
+
+/** settings.xml with w:embedTrueTypeFonts in its place by the schema: after the last setting that comes before it. */
+export function withEmbedSetting(settings: string): string {
+  if (/<w:embedTrueTypeFonts\b/.test(settings)) return settings
+  let at = -1
+  for (const tag of BEFORE_EMBED) {
+    const m = new RegExp(`<w:${tag}\\b[^>]*?(?:/>|>[\\s\\S]*?</w:${tag}>)`).exec(settings)
+    if (m) at = Math.max(at, m.index + m[0].length)
+  }
+  if (at < 0) return settings.replace(/<w:settings([^>]*)>/, '<w:settings$1><w:embedTrueTypeFonts/>')
+  return `${settings.slice(0, at)}<w:embedTrueTypeFonts/>${settings.slice(at)}`
+}
+
 /** The drawings' XML in place of their markers, their pictures in the package. */
-async function withDrawings(bytes: Uint8Array, d: Drawings): Promise<Uint8Array> {
-  if (d.xml.size === 0) return bytes
+async function withDrawings(bytes: Uint8Array, d: Drawings, embedsFonts: boolean): Promise<Uint8Array> {
+  if (d.xml.size === 0 && !embedsFonts) return bytes
   const zip = await JSZip.loadAsync(bytes)
+  if (embedsFonts) {
+    // Word keeps embedded fonts on saving only with this setting (the docx library does not write it).
+    const settings = await zip.file('word/settings.xml')!.async('string')
+    zip.file('word/settings.xml', withEmbedSetting(settings))
+  }
   const name = 'word/document.xml'
   let xml = await zip.file(name)!.async('string')
   xml = xml.replace(/<w:r>(?:(?!<w:r>)[\s\S])*?<w:t[^>]*>(HKDRAW\d+X)<\/w:t><\/w:r>/g, (m, key: string) => d.xml.get(key) ?? m)
@@ -537,6 +560,8 @@ async function withDrawings(bytes: Uint8Array, d: Drawings): Promise<Uint8Array>
 export async function writeDocx(model: DocModel, options: DocxOptions): Promise<Uint8Array> {
   const drawings = new Drawings()
   const sections = options.layout === 'exact' ? model.pages.map((p) => exactPage(p, drawings)) : flowing(model, options)
-  const doc = new Document({ creator: BRAND.name, sections: sections.length ? sections : [{ children: [new Paragraph({})] }] })
-  return withDrawings(new Uint8Array(await Packer.toBuffer(doc)), drawings)
+  // The PDF's own fonts that runs were given (Keep original fonts, keepfonts.ts), embedded (obfuscated .odttf).
+  const fonts = keptFontsUsed().map((f) => ({ name: f.name, data: Buffer.from(f.ttf), characterSet: f.latin ? CharacterSet.ANSI : CharacterSet.ARABIC }))
+  const doc = new Document({ creator: BRAND.name, ...(fonts.length ? { fonts } : {}), sections: sections.length ? sections : [{ children: [new Paragraph({})] }] })
+  return withDrawings(new Uint8Array(await Packer.toBuffer(doc)), drawings, fonts.length > 0)
 }

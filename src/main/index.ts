@@ -470,6 +470,8 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
         // these lines the "Flowing text" and "Make a presentation" choices never reach the converter.
         layout: z.enum(['exact', 'flow', 'deck']).optional(),
         slideText: z.enum(['all', 'opening']).optional(),
+        // Keep original fonts (§135): Word and PowerPoint embed the PDF's own fonts.
+        keepFonts: z.boolean().optional(),
         removeTatweel: z.boolean(),
         digits: z.enum(['keep', 'western', 'arabic'])
       })

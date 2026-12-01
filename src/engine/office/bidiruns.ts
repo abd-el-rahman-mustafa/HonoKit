@@ -11,6 +11,12 @@ import { ltrIslands, resolveKinds } from '../readorder'
  * inside ("INV-2026-000024", "billing@example.ae", "AB-CDE3NV") is put between
  * LEFT-TO-RIGHT EMBEDDING and POP DIRECTIONAL FORMATTING (U+202A, U+202C): the bidi algorithm
  * alone splits it at the hyphen before a number, and PowerPoint moved "3NV" and ".ae" around.
+ *
+ * Word does not end an embedding at POP DIRECTIONAL FORMATTING: everything after the first such
+ * stretch stayed left to right, so "راسلنا على fin@… أو اتصل على … واذكر المرجع EINV-00001."
+ * came out with its pieces in reverse order. Word gets LEFT-TO-RIGHT MARKs on both sides instead
+ * (`marks: 'lrm'`): the numbers in the stretch then follow the mark before them and the
+ * punctuation between left-to-right neighbours stays with them — the same reading, no embedding.
  */
 
 const LRE = '\u202A'
@@ -20,7 +26,9 @@ const PDF = '\u202C'
 
 export type DirectedRun = StyleRun & { rtl: boolean }
 
-export function directedRuns(runs: StyleRun[], rtl: boolean): DirectedRun[] {
+export function directedRuns(runs: StyleRun[], rtl: boolean, marks: 'embed' | 'lrm' = 'embed'): DirectedRun[] {
+  const open = marks === 'lrm' ? LRM : LRE
+  const close = marks === 'lrm' ? LRM : PDF
   const chars: Array<{ c: string; run: number }> = []
   runs.forEach((r, i) => {
     for (const c of r.text) chars.push({ c, run: i })
@@ -57,7 +65,7 @@ export function directedRuns(runs: StyleRun[], rtl: boolean): DirectedRun[] {
   chars.forEach((x, i) => {
     // PowerPoint took the Arabic comma after "مصر" in "مصر ، Cairo" with the Arabic word, before it.
     const mark = !rtl && i > 0 && flags[i - 1] && !flags[i] ? LRM : ''
-    const text = mark + (opens.has(i) ? LRE : '') + x.c + (closes.has(i) ? PDF : '')
+    const text = mark + (opens.has(i) ? open : '') + x.c + (closes.has(i) ? close : '')
     const last = out[out.length - 1]
     const lastRun = i > 0 ? chars[i - 1]!.run : -1
     if (last && lastRun === x.run && last.rtl === flags[i] && !opens.has(i)) last.text += text

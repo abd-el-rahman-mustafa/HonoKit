@@ -13,7 +13,7 @@ import { nativeFont } from './nativefont'
  */
 
 /** Big-endian writer. */
-class W {
+export class W {
   private bytes: number[] = []
   u8(v: number): this {
     this.bytes.push(v & 255)
@@ -116,7 +116,7 @@ function postTable(italic: boolean): Uint8Array {
 }
 
 /** Tables written as an sfnt (TrueType or OpenType-CFF) file. */
-function sfnt(tables: Map<string, Uint8Array>, version: number): Uint8Array {
+export function sfnt(tables: Map<string, Uint8Array>, version: number): Uint8Array {
   const tags = [...tables.keys()].sort()
   const n = tags.length
   const sel = Math.floor(Math.log2(n))
@@ -141,7 +141,7 @@ function sfnt(tables: Map<string, Uint8Array>, version: number): Uint8Array {
   return w.done()
 }
 
-function readTables(data: Uint8Array): Map<string, Uint8Array> | null {
+export function readTables(data: Uint8Array): Map<string, Uint8Array> | null {
   if (data.length < 12) return null
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength)
   const n = v.getUint16(4)
@@ -207,7 +207,7 @@ function codeMap(cmap: Uint8Array | undefined): ((code: number) => number) | nul
 }
 
 /** A CFF's glyph count (its CharStrings INDEX) and FontBBox, read from its Top DICT. */
-function cffInfo(cff: Uint8Array): { glyphs: number; bbox: [number, number, number, number] } | null {
+export function cffInfo(cff: Uint8Array): { glyphs: number; bbox: [number, number, number, number] } | null {
   try {
     const at = (i: number): number => cff[i]!
     const index = (pos: number): { count: number; items: Array<[number, number]>; end: number } => {

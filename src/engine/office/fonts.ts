@@ -3,6 +3,7 @@ import fontkit from '@pdf-lib/fontkit'
 import { mupdf } from '../mupdf'
 import type { StyleRun } from '../paragraphs'
 import { systemFonts } from '../systemFonts'
+import type { KeptFont } from './keepfonts'
 
 /**
  * Which installed fonts the Office file names (research §5.2): the PDF's own family when this PC
@@ -165,7 +166,93 @@ const SYMBOL_FONTS = /^(symbol|wingdings|webdings|zapfdingbats|dingbats|mtextra|
  * size) in a family not installed here takes Dubai by its weight — a newspaper's headlines came out
  * in a thin Naskh stand-in, far lighter than printed.
  */
-export function fontsFor(r: Pick<StyleRun, 'family' | 'kind'> & Partial<Pick<StyleRun, 'font' | 'bold' | 'size'>>): { latin: string; arabic: string; latinBold: boolean; arabicBold: boolean } {
+export interface RunFonts {
+  latin: string
+  arabic: string
+  latinBold: boolean
+  arabicBold: boolean
+  /** Italic for each script: the run's, but not over a kept font whose glyphs are slanted already. */
+  latinItalic: boolean
+  arabicItalic: boolean
+}
+
+/** Fonts kept from the PDF for this export (keepfonts.ts), by MuPDF's name for each; empty when not asked for. */
+const kept = new Map<string, KeptFont>()
+/** Kept fonts by their Office name, for measuring. */
+const keptByFamily = new Map<string, KeptFont>()
+/** Kept fonts some run was given: the ones the file embeds. */
+const keptUsed = new Set<KeptFont>()
+
+/** Sets (or, with null, clears) the PDF fonts kept for this export. */
+export function useKeptFonts(fonts: Map<string, KeptFont> | null): void {
+  kept.clear()
+  keptByFamily.clear()
+  keptUsed.clear()
+  for (const key of [...loaded.keys()]) if (key.startsWith('kept|')) loaded.delete(key)
+  for (const [name, f] of fonts ?? []) {
+    kept.set(name, f)
+    keptByFamily.set(f.name, f)
+  }
+}
+
+/** The kept fonts runs were given, to embed. */
+export function keptFontsUsed(): KeptFont[] {
+  return [...keptUsed]
+}
+
+/**
+ * The fonts Office draws a run in (fontsChosen), with the PDF's own font where it is kept: for Latin
+ * when it has Latin letters, for Arabic when its Arabic joins (keepfonts.ts). Over a kept font the run
+ * is bold only when its font is not heavy already (a page's fake bold stays), italic likewise.
+ */
+export function fontsFor(r: Pick<StyleRun, 'family' | 'kind'> & Partial<Pick<StyleRun, 'font' | 'bold' | 'size' | 'italic' | 'text'>>): RunFonts {
+  const chosen = fontsChosen(r)
+  const italic = r.italic ?? false
+  const out: RunFonts = { ...chosen, latinItalic: italic, arabicItalic: italic }
+  const k = r.font ? kept.get(r.font) : undefined
+  if (!k) return out
+  const bold = (r.bold ?? false) && !k.heavy
+  const missing = r.text ? lettersMissing(k, r.text) : { latin: false, arabic: false }
+  if (k.latin && !missing.latin) {
+    out.latin = k.name
+    out.latinBold = bold
+    out.latinItalic = italic && !k.slanted
+    keptUsed.add(k)
+  }
+  // Arabic in a family this PC has (Segoe UI, Tahoma: every Windows) is shaped by the real font,
+  // whose rules are complete; a kept subset only has the forms the page drew.
+  if (k.arabic && !missing.arabic && !installedFamily(r.family)?.arabic) {
+    out.arabic = k.name
+    out.arabicBold = bold
+    out.arabicItalic = italic && !k.slanted
+    keptUsed.add(k)
+  }
+  return out
+}
+
+/**
+ * Which of a run's scripts have a letter the kept font lacks (a ligature's letters never drawn
+ * alone, digits written otherwise than drawn): Office would draw that letter alone in another font,
+ * worse than the whole run in the stand-in. Spaces and format marks do not count. A run with Arabic
+ * letters draws its digits and punctuation in its Arabic font too, so those count for both.
+ */
+function lettersMissing(k: KeptFont, text: string): { latin: boolean; arabic: boolean } {
+  const out = { latin: false, arabic: false }
+  const rtl = ARABIC.test(text)
+  for (const c of text) {
+    const cp = c.codePointAt(0)!
+    if (k.letters.has(cp) || /\s/.test(c) || FORMAT_CHAR.test(c)) continue
+    if (ARABIC.test(c)) out.arabic = true
+    else {
+      out.latin = true
+      if (rtl) out.arabic = true
+    }
+  }
+  return out
+}
+const FORMAT_CHAR = /\p{Cf}/u
+
+function fontsChosen(r: Pick<StyleRun, 'family' | 'kind'> & Partial<Pick<StyleRun, 'font' | 'bold' | 'size'>>): { latin: string; arabic: string; latinBold: boolean; arabicBold: boolean } {
   const key = compact(r.family)
   const known = (table: Record<string, string>): string | undefined => table[key] ?? Object.entries(table).find(([k]) => key.startsWith(k))?.[1]
   const own = SYMBOL_FONTS.test(key) ? null : installedFamily(r.family)
@@ -187,6 +274,19 @@ type Font = ReturnType<typeof fontkit.create>
 const loaded = new Map<string, Font | null>()
 
 function fontOf(family: string, bold: boolean, italic: boolean): Font | null {
+  const own = keptByFamily.get(family)
+  if (own) {
+    // A kept font is one face: bold and italic are drawn over it by Office, not from other files.
+    const key = `kept|${family}`
+    if (!loaded.has(key)) {
+      try {
+        loaded.set(key, fontkit.create(own.ttf as unknown as Buffer))
+      } catch {
+        loaded.set(key, null)
+      }
+    }
+    return loaded.get(key)!
+  }
   const key = `${family}|${bold}|${italic}`
   if (loaded.has(key)) return loaded.get(key)!
   let font: Font | null = null

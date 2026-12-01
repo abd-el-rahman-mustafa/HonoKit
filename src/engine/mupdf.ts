@@ -193,6 +193,22 @@ export function newPdf(): PdfDoc {
   return new mupdf.PDFDocument()
 }
 
+/**
+ * A device's `fillShade` gets the page's shade from MuPDF.js (1.28) without a reference taken for
+ * it, yet the wrapper drops one when the garbage collector takes it: the shade was freed under the
+ * page, and MuPDF's heap broke a few files later ("memory access out of bounds" in fz_drop_text,
+ * FT_Done_Face …; decisions §135). Every `fillShade` callback passes its shade through this first,
+ * and never frees it. (Fonts, images, texts, paths and colour spaces are given with a reference.)
+ */
+export function borrowed<T extends object>(thing: T): T {
+  try {
+    ;(thing.constructor as { _finalizer?: FinalizationRegistry<number> })._finalizer?.unregister(thing)
+  } catch {
+    /* nothing registered */
+  }
+  return thing
+}
+
 /** Releases WASM memory. Safe to call on anything MuPDF handed out. */
 export function free(...things: Array<{ destroy?: () => void } | null | undefined>): void {
   for (const thing of things) {

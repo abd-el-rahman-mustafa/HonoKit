@@ -5,7 +5,9 @@ import { BRAND } from '@shared/brand'
 import { directedRuns, type DirectedRun } from './bidiruns'
 import { EMU, hex, shapeParts, solid, svgExtension } from './drawingml'
 import { joinedRuns, linkTrimmed, textBoxes, type TextBox } from './fit'
-import { ARABIC, descentShare, drawnFamilies, fontsFor } from './fonts'
+import { ARABIC, descentShare, drawnFamilies, fontsFor, keptFontsUsed } from './fonts'
+import type { KeptFont } from './keepfonts'
+import { eotOf } from './truetype'
 import type { Box, DocModel, LineBlock, PageModel, ParagraphBlock, PictureBlock, ShapeBlock, TableBlock, TableCell } from './model'
 import type { Rule } from './scene'
 
@@ -165,7 +167,8 @@ function runXml(sx: SlideXml, r: DirectedRun, spacing: number): string {
   // No kerning: the widths were fitted without it (fit.ts).
   // One bold for the run: its Arabic font's when it has Arabic letters (DrawingML has no separate complex-script bold).
   const bold = ARABIC.test(r.text) ? f.arabicBold : f.latinBold
-  return `<a:r><a:rPr lang="${r.rtl ? 'ar-AE' : 'en-US'}" sz="${sz}" b="${bold ? 1 : 0}" i="${r.italic ? 1 : 0}" kern="0"${spc ? ` spc="${spc}"` : ''} dirty="0"><a:solidFill><a:srgbClr val="${hex(r.colour)}"/></a:solidFill><a:latin typeface="${esc(f.latin)}"/><a:cs typeface="${esc(f.arabic)}"/>${r.link ? linkXml(sx, r.link) : ''}</a:rPr><a:t>${esc(r.text)}</a:t></a:r>`
+  const italic = ARABIC.test(r.text) ? f.arabicItalic : f.latinItalic
+  return `<a:r><a:rPr lang="${r.rtl ? 'ar-AE' : 'en-US'}" sz="${sz}" b="${bold ? 1 : 0}" i="${italic ? 1 : 0}" kern="0"${spc ? ` spc="${spc}"` : ''} dirty="0"><a:solidFill><a:srgbClr val="${hex(r.colour)}"/></a:solidFill><a:latin typeface="${esc(f.latin)}"/><a:cs typeface="${esc(f.arabic)}"/>${r.link ? linkXml(sx, r.link) : ''}</a:rPr><a:t>${esc(r.text)}</a:t></a:r>`
 }
 
 /**
@@ -192,8 +195,11 @@ function paragraphXml(sx: SlideXml, b: ParagraphBlock, tb: TextBox, inset: Inset
   const algn = tb.wrap && tb.align === 'justify' ? 'just' : b.alignment === 'centre' ? 'ctr' : (b.alignment === 'end') !== b.rtl ? 'r' : 'l'
   const hang = tb.firstIndent < 0 ? -tb.firstIndent : 0
   const first = tb.firstIndent > 0 ? tb.firstIndent : 0
-  const start = inset ? (b.rtl ? inset.right : inset.left) : 0
-  const end = inset ? (b.rtl ? inset.left : inset.right) : 0
+  // Lines kept with breaks need no margin on the side they grow toward: a wider substitute font
+  // wrapped "من طرف إلى طرف، مع مفتاح الشركة كمستلم إضافي" inside a cell that had room for it.
+  const grows = !tb.wrap && b.alignment !== 'centre' ? (b.alignment === 'end' ? 'start' : 'end') : null
+  const start = inset && grows !== 'start' ? (b.rtl ? inset.right : inset.left) : 0
+  const end = inset && grows !== 'end' ? (b.rtl ? inset.left : inset.right) : 0
   const marL = sx.len(start + hang)
   const marR = sx.len(end)
   const indent = sx.len(first) - sx.len(hang)
@@ -340,15 +346,16 @@ export async function writePptx(model: DocModel): Promise<Uint8Array> {
     const sx = new SlideXml(media, s, (slideW - page.width * s) / 2, (slideH - page.height * s) / 2)
     return { sx, shapes: slideShapes(sx, page) }
   })
-  return withShapes(pres, slides, media)
+  return withShapes(pres, slides, media, keptFontsUsed())
 }
 
 /**
  * The deck pptxgenjs writes (masters, notes, one empty slide per `slides` entry), each slide given
  * its shapes and their pictures and links.
  */
-export async function withShapes(pres: PptxGenJS, slides: Array<{ sx: SlideXml; shapes: string }>, media: Media[]): Promise<Uint8Array> {
+export async function withShapes(pres: PptxGenJS, slides: Array<{ sx: SlideXml; shapes: string }>, media: Media[], fonts: KeptFont[] = []): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync((await pres.write({ outputType: 'nodebuffer' })) as Buffer)
+  if (fonts.length) await embedFonts(zip, fonts)
   for (const [i, { sx, shapes }] of slides.entries()) {
     const slideName = `ppt/slides/slide${i + 1}.xml`
     const xml = await zip.file(slideName)!.async('string')
@@ -368,4 +375,32 @@ export async function withShapes(pres: PptxGenJS, slides: Array<{ sx: SlideXml; 
   }
   for (const m of media) zip.file(`ppt/media/${m.name}`, m.bytes)
   return new Uint8Array(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))
+}
+
+/**
+ * The PDF's own fonts runs were given (Keep original fonts, keepfonts.ts), embedded as PowerPoint
+ * does: each an uncompressed EOT part (.fntdata) listed in presentation.xml's embeddedFontLst.
+ */
+async function embedFonts(zip: JSZip, fonts: KeptFont[]): Promise<void> {
+  const presName = 'ppt/presentation.xml'
+  const relsName = 'ppt/_rels/presentation.xml.rels'
+  let pres = await zip.file(presName)!.async('string')
+  let rels = await zip.file(relsName)!.async('string')
+  let types = await zip.file('[Content_Types].xml')!.async('string')
+  const list = fonts
+    .map((f, i) => {
+      const id = `rIdHonoFont${i + 1}`
+      zip.file(`ppt/fonts/font${i + 1}.fntdata`, eotOf(f.ttf, f.name, f.fsType))
+      rels = rels.replace('</Relationships>', `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/font${i + 1}.fntdata"/></Relationships>`)
+      // charset is a signed byte: Arabic (0xB2) is -78 (178 made PowerPoint call the file corrupt).
+      return `<p:embeddedFont><p:font typeface="${esc(f.name)}" charset="${f.latin ? 0 : -78}"/><p:regular r:id="${id}"/></p:embeddedFont>`
+    })
+    .join('')
+  if (!types.includes('Extension="fntdata"')) types = types.replace('<Default ', '<Default Extension="fntdata" ContentType="application/x-fontdata"/><Default ')
+  pres = pres.replace(/<p:presentation(?=[\s>])/, '<p:presentation embedTrueTypeFonts="1"')
+  // The list goes after notesSz (the schema's order: ... sldSz, notesSz, smartTags, embeddedFontLst ...).
+  pres = pres.replace(/(<p:notesSz[^>]*\/>|<\/p:notesSz>)/, `$1<p:embeddedFontLst>${list}</p:embeddedFontLst>`)
+  zip.file(presName, pres)
+  zip.file(relsName, rels)
+  zip.file('[Content_Types].xml', types)
 }

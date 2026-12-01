@@ -134,13 +134,18 @@ export function seatClusters(pieces: Array<{ glyphs: Glyph[] }>): void {
    * (a word's first letter at a right-to-left line's end: "أُعيد" came out "عأيد") it takes a
    * letter's usual width.
    */
+  const sameLine = (g: Glyph): Glyph[] => drawn.filter((o) => Math.abs(o.origin[1] - g.origin[1]) < g.size * 0.5)
+  /** The end of the glyph that stops just short of `x` on g's line (within 0.3 × size), else `x`. */
+  const before = (g: Glyph, x: number): number => {
+    const end = Math.max(...sameLine(g).filter((o) => o.box[2] <= x + 0.05 && o.box[2] > x - g.size * 0.3).map((o) => o.box[2]))
+    return Number.isFinite(end) ? end : x
+  }
   const room = (g: Glyph): Box | null => {
     const x = g.origin[0]
-    const same = drawn.filter((o) => Math.abs(o.origin[1] - g.origin[1]) < g.size * 0.5)
+    const same = sameLine(g)
     if (same.some((o) => Math.abs(o.origin[0] - x) < 0.05)) return null
     const next = Math.min(...same.filter((o) => o.box[0] > x + 0.5).map((o) => o.box[0]))
-    const before = Math.max(...same.filter((o) => o.box[2] <= x + 0.05 && o.box[2] > x - g.size * 0.3).map((o) => o.box[2]))
-    const start = Number.isFinite(before) ? Math.min(before, x) : x
+    const start = Math.min(before(g, x), x)
     const end = next - x < g.size * 1.5 ? next : x + g.size * 0.3
     return [start, g.box[1], end, g.box[3]]
   }
@@ -162,7 +167,9 @@ export function seatClusters(pieces: Array<{ glyphs: Glyph[] }>): void {
         continue
       }
       const space = spaces.find((s) => !used.has(s) && s.font === g.font && Math.abs(s.origin[0] - g.origin[0]) < 0.05 && Math.abs(s.origin[1] - g.origin[1]) < g.size * 0.5)
-      const box = space ? space.box : room(g)
+      // A false space can also stop a little short of the letter before it ("المسجّلة": 0.9 pt, read
+      // as a word space): the cluster then starts at that letter's end, as in room().
+      const box = space ? ([Math.min(space.box[0], before(g, space.box[0])), space.box[1], space.box[2], space.box[3]] as Box) : room(g)
       if (box) {
         if (space) used.add(space)
         const seated = [...run.filter((x) => !MARK.test(x.c)), ...run.filter((x) => MARK.test(x.c))]
@@ -176,6 +183,140 @@ export function seatClusters(pieces: Array<{ glyphs: Glyph[] }>): void {
     }
   }
   if (used.size) for (const p of pieces) p.glyphs = p.glyphs.filter((g) => !used.has(g))
+}
+
+export interface Drawn {
+  /** The letters the glyph stands for (NFKC: a lam-alef ligature is "لا"); " " for a space. */
+  s: string
+  font: string
+  x: number
+  y: number
+  advance: number
+}
+
+/**
+ * Every glyph the page draws, as a device sees it (reading lines only, and only on pages where MuPDF's
+ * text has letters or marks at zero width — Chrome's Arabic): MuPDF's text loses some of them.
+ */
+function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: Glyph[] }>): Drawn[] {
+  if (!pieces.some((p) => p.glyphs.some((g) => g.width < 0.01 && g.c.trim() !== ''))) return []
+  const drawn: Drawn[] = []
+  const device = new mupdf.Device({
+    fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
+      text.walk({
+        showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
+          // Nothing may throw back into MuPDF while it draws (its heap breaks): codes beyond Unicode are skipped.
+          if (unicode < 32 || unicode > 0x10ffff || (unicode >= 0xd800 && unicode <= 0xdfff) || wmode !== 0 || glyph < 0) return
+          try {
+            const s = String.fromCodePoint(unicode).normalize('NFKC')
+            if (s !== ' ' && !/^\p{L}{1,2}$/u.test(s)) return
+            const m = mupdf.Matrix.concat(trm, ctm)
+            drawn.push({ s, font: font.getName(), x: m[4], y: m[5], advance: font.advanceGlyph(glyph, 0) * Math.hypot(m[0], m[1]) })
+          } catch {
+            /* skipped */
+          }
+        }
+      })
+      free(text, cs)
+    }
+  })
+  // Freed at once, as every device here is: left to the garbage collector, MuPDF's heap broke a few
+  // newspaper pages later ("memory access out of bounds" converting the next file).
+  try {
+    page.run(device, mupdf.Matrix.identity)
+  } catch {
+    // A page that fails to draw keeps MuPDF's text as it is.
+    return []
+  } finally {
+    try {
+      device.close()
+    } catch {
+      /* closed */
+    }
+    free(device)
+  }
+  return drawn
+}
+
+const at = (g: Glyph, d: Drawn, dx = 0.3): boolean => g.font === d.font && Math.abs(g.origin[0] - d.x) < dx && Math.abs(g.origin[1] - d.y) < g.size * 0.5
+
+/**
+ * MuPDF's text loses a letter Chrome draws just after the mark that sits on it, at the same place:
+ * the shadda of "يحلّ" is drawn first, then the lam, and the text keeps the shadda only ("يح ّ").
+ * A drawn letter that starts where a zero-width mark of the same font starts, with no such letter
+ * near it in the text, is put back before that mark.
+ */
+export function restoreSwallowed(drawn: Drawn[], pieces: Array<{ glyphs: Glyph[] }>): void {
+  const marks = pieces.flatMap((p) => p.glyphs.filter((g) => g.width < 0.01 && MARK.test(g.c)))
+  if (marks.length === 0) return
+  const all = pieces.flatMap((p) => p.glyphs)
+  for (const d of drawn) {
+    if (d.s.length !== 1 || d.s === ' ') continue
+    const mark = marks.find((m) => at(m, d))
+    if (!mark || all.some((g) => g.c === d.s && at(g, d, 1.5))) continue
+    const piece = pieces.find((p) => p.glyphs.includes(mark))!
+    // The mark's box is the mark's (above the letter): a letter of the same font beside it gives the height.
+    const like = piece.glyphs.find((g) => g.font === mark.font && g.width >= 0.01 && !MARK.test(g.c)) ?? mark
+    const letter: Glyph = { ...mark, c: d.s, width: d.advance, origin: [d.x, d.y], box: [d.x, like.box[1], d.x + d.advance, like.box[3]] }
+    piece.glyphs.splice(piece.glyphs.indexOf(mark), 0, letter)
+    all.push(letter)
+  }
+}
+
+/** Arabic letters that differ only by their dots share a shape (ج خ → ح, ذ → د, ش → س …). */
+const SKELETON: Record<string, string> = { ج: 'ح', خ: 'ح', ذ: 'د', ز: 'ر', ش: 'س', ض: 'ص', ظ: 'ط', غ: 'ع', ق: 'ف', ت: 'ب', ث: 'ب', ن: 'ب', ي: 'ب', ى: 'ب', ئ: 'ب', ة: 'ه', أ: 'ا', إ: 'ا', آ: 'ا' }
+const skeleton = (c: string): string => SKELETON[c] ?? c
+
+/** MuPDF's lam-alef: the alef at zero width just before the lam that carries the glyph's width. */
+function ligatureAlef(g: Glyph, pieces: Array<{ glyphs: Glyph[] }>): boolean {
+  if (g.c !== 'ا' || g.width >= 0.01) return false
+  const p = pieces.find((x) => x.glyphs.includes(g))
+  const next = p?.glyphs[p.glyphs.indexOf(g) + 1]
+  return !!next && next.c === 'ل' && next.width >= 0.01
+}
+
+/**
+ * After clusters are seated (seatClusters), two more of MuPDF's losses on Chrome's Arabic, read
+ * against what is drawn ("الحالات" came out "الح لات"):
+ * - a letter drawn with its own width where the text has only a space MuPDF made up (nothing is
+ *   drawn there, and no letter of the text has width there): the space is that letter;
+ * - a lam-alef ligature whose text kept only the lam: its alef is put before it at zero width, as
+ *   MuPDF gives a ligature (repairLigatureOrder turns it round).
+ */
+export function restoreDrawn(drawn: Drawn[], pieces: Array<{ glyphs: Glyph[] }>): void {
+  if (drawn.length === 0) return
+  const spaces = drawn.filter((d) => d.s === ' ')
+  const all = pieces.flatMap((p) => p.glyphs)
+  const madeUp = all.filter((g) => g.c === ' ' && g.width >= 0.5 && !spaces.some((d) => Math.abs(d.x - g.origin[0]) < 0.3 && Math.abs(d.y - g.origin[1]) < g.size * 0.5))
+  for (const d of drawn) {
+    if (d.s === ' ') continue
+    if (d.s.length === 1) {
+      if (d.advance < 0.5 || MARK.test(d.s)) continue
+      if (all.some((g) => at(g, d) && g.width >= 0.01 && g.c.trim() !== '')) continue
+      // The text may already have this glyph as a letter of the same shape with its dots (a
+      // letter-spaced heading: ج drawn as a dotless ح glyph, the ج at zero width beside it, a little
+      // lower): then nothing is lost. A lam-alef's own alef at zero width does not count.
+      const shape = skeleton(d.s)
+      if (all.some((g) => skeleton(g.c) === shape && !ligatureAlef(g, pieces) && Math.abs(g.origin[0] - d.x) < d.advance + 4 && Math.abs(g.origin[1] - d.y) < g.size)) continue
+      const space = madeUp.find((g) => Math.abs(g.origin[0] - d.x) < 0.3 && Math.abs(g.origin[1] - d.y) < g.size * 0.5)
+      if (!space) continue
+      madeUp.splice(madeUp.indexOf(space), 1)
+      space.c = d.s
+      space.font = d.font
+      const like = all.find((g) => g.font === d.font && g.width >= 0.01 && g.c.trim() !== '' && !MARK.test(g.c))
+      if (like) Object.assign(space, { family: like.family, size: like.size, colour: like.colour, bold: like.bold, italic: like.italic, kind: like.kind })
+      space.width = d.advance
+      space.box = [d.x, like?.box[1] ?? space.box[1], d.x + d.advance, like?.box[3] ?? space.box[3]]
+    } else {
+      const [first, second] = [...d.s]
+      const lead = all.find((g) => g.c === first && at(g, d))
+      if (!lead || all.some((g) => g.c === second && g.font === d.font && Math.abs(g.origin[1] - d.y) < g.size * 0.5 && Math.abs(g.origin[0] - d.x) <= d.advance + 0.5)) continue
+      const piece = pieces.find((p) => p.glyphs.includes(lead))!
+      const tail: Glyph = { ...lead, c: second!, width: 0, box: [lead.box[0], lead.box[1], lead.box[0], lead.box[3]] }
+      piece.glyphs.splice(piece.glyphs.indexOf(lead), 0, tail)
+      all.push(tail)
+    }
+  }
 }
 
 function mostCommon<T>(values: T[], key: (v: T) => string): T {
@@ -285,8 +426,11 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
         pieces.push({ glyphs: glyphs.filter((g) => !invisible(g)), horizontal })
       }
     })
+    const drawn = options.reading ? drawnGlyphs(page, pieces) : []
+    if (options.reading) restoreSwallowed(drawn, pieces)
     // The page's lines are all read before clusters are seated: a cluster's glyph is in another line.
     if (options.reading) seatClusters(pieces)
+    if (options.reading) restoreDrawn(drawn, pieces)
     for (const p of pieces) repairLigatureOrder(p.glyphs)
     if (options.reading) weighType3(page, pieces.flatMap((p) => p.glyphs))
     if (options.links) markLinks(pieces.flatMap((p) => p.glyphs), addressLinks(page))
@@ -569,10 +713,18 @@ function describe(lines: StyledLine[]): Paragraph {
   const endsAlign = fullLines.length > 0 && fullLines.every((e) => Math.abs(e - fullLines[0]!) < tol)
   const centres = lines.map((l) => (l.box[0] + l.box[2]) / 2)
   const centred = lines.length > 1 && centres.every((c) => Math.abs(c - centres[0]!) < tol) && !startsAlign
+  // Every line ending at the same edge while the last starts elsewhere: the lines hang from their end
+  // edge. Arabic printed left to right (a list item in a page set left to right) has its short last
+  // line on the right; taken as right-aligned, a wider substitute font pushed the words over the bullet.
+  const allEndsAlign = ends.every((e) => Math.abs(e - ends[0]!) < tol)
+  // The last line well inside the first (more than a hanging indent): not an indented first line.
+  const inward = (starts[starts.length - 1]! - starts[0]!) * (rtl ? -1 : 1)
+  const hangsFromEnd = lines.length > 1 && allEndsAlign && inward >= Math.max(tol, first.size * 3)
   let alignment: Alignment = 'start'
   if (centred) alignment = 'centre'
   else if (lines.length > 1 && startsAlign && endsAlign && lines.length > 2) alignment = 'justify'
   else if (lines.length > 1 && !startsAlign && endsAlign) alignment = 'end'
+  else if (hangsFromEnd) alignment = 'end'
   const farEdge = rtl ? Math.min(...lines.map((l) => l.box[0])) : Math.max(...lines.map((l) => l.box[2]))
   return {
     lines,

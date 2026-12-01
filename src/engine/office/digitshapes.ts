@@ -128,7 +128,7 @@ export function westernDrawnFonts(doc: PdfDoc, pages: number[]): WesternDigits {
   for (const index of pages) {
     const page = doc.loadPage(index)
     const device = new mupdf.Device({
-      fillText(text: mupdf.Text) {
+      fillText(text: mupdf.Text, _ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
         text.walk({
           showGlyph(font: mupdf.Font, _trm: mupdf.Matrix, gid: number, unicode: number) {
             const d = indicValue(unicode)
@@ -154,6 +154,7 @@ export function westernDrawnFonts(doc: PdfDoc, pages: number[]): WesternDigits {
             else v.other++
           }
         })
+        free(text, cs)
       }
     })
     try {

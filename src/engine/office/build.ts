@@ -131,7 +131,14 @@ function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
  * without a usable ToUnicode map), or a whole word does — dropping it would lose the word (a
  * fuel price whose grade name is unmapped, in a business newspaper). A lone U+FFFD is only left out of the text.
  */
-const pictureLine = (text: string): boolean => unreadable(text) || text.includes(UNMAPPED + UNMAPPED)
+/**
+ * A letter the file maps to nothing *inside a word* means the line's own text is broken (an old
+ * newspaper page whose fonts map some letters to nothing): the line is its picture. Cropping just that
+ * letter (an icon's treatment, paragraphs.ts) laid it over the words set again in another font, and
+ * headlines came out doubled ("أمأريكا"). An icon stands apart: a space or the line's end beside it.
+ */
+const BROKEN_WORD = new RegExp(`[\\p{L}\\p{M}\\p{N}]${UNMAPPED}|${UNMAPPED}[\\p{L}\\p{M}\\p{N}]`, 'u')
+const pictureLine = (text: string): boolean => unreadable(text) || text.includes(UNMAPPED + UNMAPPED) || BROKEN_WORD.test(text)
 
 /** Such lines grouped where they touch: a masthead of several lines is one area. */
 function unreadableAreas(lines: StyledLine[]): Box[] {
@@ -237,9 +244,13 @@ const LATIN = /[A-Za-zÀ-ɏ]/g
 const arabicCount = (s: string): number => s.match(ARABIC)?.length ?? 0
 const latinCount = (s: string): number => s.match(LATIN)?.length ?? 0
 
+/** Codes XML may not carry: a page whose text map gives U+0008 after a full stop made a Word file Word refused to open. */
+const NOT_XML = new RegExp(`[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F${String.fromCodePoint(0xfffe, 0xffff)}]`, 'g')
+export const xmlSafe = (text: string): string => text.replace(NOT_XML, '')
+
 function normalise(text: string, options: BuildOptions): string {
   // A stray letter the file maps to nothing (U+FFFD) is not text (§68).
-  let t = withoutUnmapped(text).normalize('NFKC')
+  let t = xmlSafe(withoutUnmapped(text)).normalize('NFKC')
   if (options.removeTatweel) t = t.replace(/ـ+/g, '')
   if (options.digits === 'western') t = t.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
   else if (options.digits === 'arabic') t = t.replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)))
@@ -340,8 +351,23 @@ function paragraphBlock(p: Paragraph, options: BuildOptions): ParagraphBlock {
     list,
     marker,
     lineHeight: p.lines.length > 1 ? p.pitch / size : 1.2,
-    firstIndent: Math.abs(indent) > 2 ? indent : 0
+    // Measured from the start edge: lines hanging from the end edge or centred have no indent.
+    firstIndent: Math.abs(indent) > 2 && (p.alignment === 'start' || p.alignment === 'justify') ? indent : 0
   }
+}
+
+/**
+ * A cell's paragraph that sits against the cell's end edge (an Arabic line at a left-to-right table's
+ * left, an amount at the right) hangs from that edge: anchored at its start, the wider substitute font
+ * pushed it out of the cell or made it wrap. One short line alone cannot tell its alignment otherwise.
+ */
+function alignedInCell(p: ParagraphBlock, cell: Box): ParagraphBlock {
+  if (p.alignment !== 'start' || p.lines.length === 0) return p
+  const left = Math.min(...p.lines.map((l) => l.box[0])) - cell[0]
+  const right = cell[2] - Math.max(...p.lines.map((l) => l.box[2]))
+  const [near, far] = p.rtl ? [left, right] : [right, left]
+  const size = Math.max(1, ...p.lines.flatMap((l) => l.runs.map((r) => r.size)))
+  return near < far * 0.5 && near < size * 1.5 ? { ...p, alignment: 'end', firstIndent: 0 } : p
 }
 
 /** `unmapped`: the table's lines kept as pictures (§68), cropped cell by cell inside the rules. */
@@ -366,7 +392,7 @@ function tableBlock(grid: Grid, lines: StyledLine[], unmapped: StyledLine[], cro
       const pictures = unreadableAreas(unmapped.filter((l) => inCell(l, r, c, end)))
         .map((area) => crop(area, inside))
         .filter((p): p is PictureBlock => p !== null)
-      row.push({ paragraphs: paragraphs(cellLines, true).map((p) => paragraphBlock(p, options)), pictures, span: end - c })
+      row.push({ paragraphs: paragraphs(cellLines, true).map((p) => alignedInCell(paragraphBlock(p, options), inside)), pictures, span: end - c })
       c = end
     }
     rows.push(row)
@@ -413,7 +439,7 @@ function placedTable(grid: StyledGrid, lines: StyledLine[], unmapped: StyledLine
         .filter((p): p is PictureBlock => p !== null)
       const first = (rules: Array<StyledGrid['h'][number][number]>): StyledGrid['h'][number][number] => rules.find((x) => x) ?? null
       row.push({
-        paragraphs: paragraphs(rowLines.filter(inCell), true).map((p) => paragraphBlock(p, options)),
+        paragraphs: paragraphs(rowLines.filter(inCell), true).map((p) => alignedInCell(paragraphBlock(p, options), box)),
         pictures,
         span: end - c,
         box,

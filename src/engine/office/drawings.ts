@@ -1,4 +1,4 @@
-import { free, mupdf, type PdfDoc } from '../mupdf'
+import { borrowed, free, mupdf, type PdfDoc } from '../mupdf'
 import type { Box } from './model'
 
 /**
@@ -355,6 +355,7 @@ export function pageDrawings(doc: PdfDoc, pageIndex: number): PageDrawings {
       add(path, ctm, null, stroke, false, st)
     },
     fillShade(shade, ctm) {
+      borrowed(shade)
       other('shade', mupdf.Rect.transform(shade.getBounds(), ctm) as Box)
     },
     fillImage(image, ctm) {
@@ -487,6 +488,7 @@ export function replay(doc: PdfDoc, pageIndex: number, calls: Set<number>, targe
       if (keep()) target.strokePath(path, st, at(ctm), cs, colour as mupdf.Color, alpha)
     },
     fillShade(shade, ctm, alpha) {
+      borrowed(shade)
       if (keep()) target.fillShade(shade, at(ctm), alpha)
     },
     fillImage(image, ctm, alpha) {

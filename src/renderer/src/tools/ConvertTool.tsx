@@ -31,14 +31,17 @@ export function ConvertTool({ view, initial = 'docx' }: { view: DocView; initial
   const [slideLayout, setSlideLayout] = useState<'exact' | 'deck'>('exact')
   const [slideText, setSlideText] = useState<'all' | 'opening'>('all')
   const [removeTatweel, setRemoveTatweel] = useState(true)
+  // Word and PowerPoint (not a made presentation): embed the PDF's own fonts (§135).
+  const [keepFonts, setKeepFonts] = useState(false)
   const [digits, setDigits] = useState<'keep' | 'western' | 'arabic'>('keep')
   const [openAfter, setOpenAfter] = useState(true)
   const [sheets, setSheets] = useState<'page' | 'tables'>('page')
+  const canKeepFonts = format === 'docx' || (format === 'pptx' && slideLayout === 'exact')
   const convert = async (): Promise<void> => {
     const path = await window.api.pickExportPath(view.info.name, format)
     if (!path) return
     const r = await runBusy(t('convert.working'), () =>
-      window.api.exportOffice(view.info.id, { format, pages: scope.pages ?? (scope.scope === 'all' ? null : scope.preview), pageBreaks, layout: format === 'pptx' ? slideLayout : layout, slideText, removeTatweel, digits, sheets }, path)
+      window.api.exportOffice(view.info.id, { format, pages: scope.pages ?? (scope.scope === 'all' ? null : scope.preview), pageBreaks, layout: format === 'pptx' ? slideLayout : layout, slideText, removeTatweel, digits, sheets, keepFonts: canKeepFonts && keepFonts }, path)
     )
     if (!r) return
     if (openAfter) void window.api.openConverted(r.path)
@@ -106,6 +109,8 @@ export function ConvertTool({ view, initial = 'docx' }: { view: DocView; initial
             />
           </Field>
         )}
+        {/* After the layout it depends on, for Word and PowerPoint alike. */}
+        {canKeepFonts && <Check checked={keepFonts} onChange={setKeepFonts} label={t('convert.keepFonts')} hint={t('convert.keepFontsHint')} />}
         {format === 'pptx' && slideLayout === 'deck' && (
           <Field label={t('convert.slideText')}>
             <Select

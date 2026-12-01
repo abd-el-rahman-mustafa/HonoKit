@@ -1,10 +1,11 @@
 import { PdfError } from '../errors'
-import { free, mupdf, openPdf } from '../mupdf'
+import { free, mupdf, openPdf, type PdfDoc } from '../mupdf'
 import { buildModel, type BuildOptions } from './build'
 import { writeDeck } from './deck'
 import { writeDocx } from './docx'
 import type { StyleRun } from '../paragraphs'
-import { learnFallbacks } from './fonts'
+import { learnFallbacks, useKeptFonts } from './fonts'
+import { keepFonts } from './keepfonts'
 import type { DocModel } from './model'
 import { writeMarkdown, writePlainText } from './plain'
 import { writePptx } from './pptx'
@@ -33,6 +34,8 @@ export interface ExportOptions extends BuildOptions {
   pictureFolder: string
   /** Excel: a sheet per page, or a sheet per ruled table. */
   sheets?: XlsxMode
+  /** Word and PowerPoint (keeping the look or flowing; not 'deck'): embed the PDF's own fonts (keepfonts.ts, §135). */
+  keepFonts?: boolean
 }
 
 export interface ExportResult {
@@ -115,6 +118,26 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
     throw new PdfError('unsupported', 'No text or pictures were found. A scanned PDF needs text recognition (OCR) first.')
   }
   if (options.format === 'docx' || (options.format === 'pptx' && !deck)) learnFallbacks(fontSamples(model))
+  if (options.keepFonts && (options.format === 'docx' || (options.format === 'pptx' && !deck))) {
+    // A font that cannot be kept never stops the export: it goes out with the stand-ins, as without the option.
+    let doc: PdfDoc | null = null
+    try {
+      doc = openPdf(bytes, password)
+      useKeptFonts(keepFonts(doc, options.pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)))
+    } catch {
+      useKeptFonts(null)
+    } finally {
+      free(doc)
+    }
+  }
+  try {
+    return await written(bytes, options, model, stats, layout, deck, password)
+  } finally {
+    useKeptFonts(null)
+  }
+}
+
+async function written(bytes: Uint8Array, options: ExportOptions, model: DocModel, stats: Omit<ExportResult, 'bytes' | 'extra'>, layout: NonNullable<ExportOptions['layout']>, deck: boolean, password?: string): Promise<ExportResult> {
   switch (options.format) {
     case 'docx':
       return { bytes: await writeDocx(model, { layout: layout === 'flow' ? 'flow' : 'exact', pageBreaks: options.pageBreaks }), extra: [], ...stats }
@@ -131,5 +154,7 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
     }
     case 'txt':
       return { bytes: new TextEncoder().encode(writePlainText(model)), extra: [], ...stats }
+    default:
+      throw new PdfError('unsupported', `Unknown format ${options.format}`)
   }
 }
