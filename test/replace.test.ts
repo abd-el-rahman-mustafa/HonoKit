@@ -1,11 +1,14 @@
 import { readFileSync } from 'node:fs'
 import fontkit from '@pdf-lib/fontkit'
 import { PDFDocument } from 'pdf-lib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { free, mupdf, openPdf } from '@engine/mupdf'
 import type { Box } from '@engine/edit'
 import { replaceInText } from '@engine/replace'
 import { extractLines, extractText, matchUnits, searchLines } from '@engine/text'
+
+// Noto Sans stands for a font this PC does not have (withoutNotoSans.ts, decisions §131).
+vi.mock('@engine/systemFonts', async (real) => (await import('./withoutNotoSans')).withoutNotoSans(await real()))
 
 /** Find & Replace (docs/decisions.md §64). */
 

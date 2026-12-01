@@ -1,12 +1,15 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { degrees, PDFDocument, StandardFonts } from 'pdf-lib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { lineAt } from '@engine/edit'
 import { free, mupdf, openPdf } from '@engine/mupdf'
 import { renderPage } from '@engine/render'
 import { extractLines, extractText, foldString } from '@engine/text'
 import { applyOperation } from '@ops/index'
 import { makeArabicPdf, makeImagePdf, makeLatinPdf, makeRestrictedPdf } from './fixtures'
+
+// Noto Sans stands for a font this PC does not have (withoutNotoSans.ts, decisions §131).
+vi.mock('@engine/systemFonts', async (real) => (await import('./withoutNotoSans')).withoutNotoSans(await real()))
 
 function snapshot(name: string, bytes: Uint8Array, page = 0): void {
   mkdirSync('smoke-out', { recursive: true })

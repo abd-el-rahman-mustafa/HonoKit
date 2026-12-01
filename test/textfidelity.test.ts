@@ -1,12 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import fontkit from '@pdf-lib/fontkit'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { replaceText, unchangedLines, unreadable } from '@engine/edit'
 import { ligatureLetters, readToUnicode, writeToUnicode } from '@engine/ligatures'
 import { free, mupdf, openPdf } from '@engine/mupdf'
 import { kindOf, styledLines, withoutOverprints } from '@engine/paragraphs'
 import { extractText } from '@engine/text'
+
+// Noto Sans stands for a font this PC does not have (withoutNotoSans.ts, decisions §131).
+vi.mock('@engine/systemFonts', async (real) => (await import('./withoutNotoSans')).withoutNotoSans(await real()))
 
 /**
  * Text the person did not change stays as it was (docs/decisions.md §57, §58): ligatures read in
