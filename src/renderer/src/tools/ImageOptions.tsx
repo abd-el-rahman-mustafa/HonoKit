@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { FlipHorizontal2, FlipVertical2, MapPin, RotateCcw, RotateCw } from 'lucide-react'
+import { Check as CheckIcon, FlipHorizontal2, FlipVertical2, MapPin, Minus, RotateCcw, RotateCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { format as formatSpec, GROUP_ORDER, WRITABLE, type FormatId } from '@shared/imageFormats'
 import { resizedSize, type Animate, type ImageJob, type ImageMetadata, type Output } from '@shared/imageOps'
@@ -32,14 +32,20 @@ export interface ImgOptions {
   level: 'recommended' | 'strong' | 'light' | 'quality' | 'target'
   targetKb: number
   compressTo: 'same' | 'webp' | 'avif' | 'jpg'
+  /** Convert: a quality typed by hand rather than one of the named levels. */
+  qualityCustom: boolean
   // resize
-  resizeBy: 'pixels' | 'percent' | 'longest'
+  resizeBy: 'pixels' | 'percent' | 'filesize'
   width: number | null
   height: number | null
-  keepShape: boolean
+  /** When both sides are given and the shape differs: fit inside, fill and crop, or stretch. */
+  fit: 'max' | 'cover' | 'exact'
+  /** Fit inside: the box turned for pictures of the other orientation. */
+  turn: boolean
   noEnlarge: boolean
   percent: number
-  longest: number
+  fileSize: number
+  fileUnit: 'kb' | 'mb'
   // crop
   cropBy: 'ratio' | 'box'
   ratio: string
@@ -90,13 +96,16 @@ export function defaultOptions(tool: ImageToolId): ImgOptions {
     level: 'recommended',
     targetKb: 200,
     compressTo: 'same',
+    qualityCustom: false,
     resizeBy: 'pixels',
     width: 1920,
     height: null,
-    keepShape: true,
+    fit: 'max',
+    turn: true,
     noEnlarge: true,
     percent: 50,
-    longest: 1600,
+    fileSize: 500,
+    fileUnit: 'kb',
     cropBy: 'ratio',
     ratio: '1:1',
     position: 'centre',
@@ -179,13 +188,9 @@ export function jobFor(tool: ImageToolId, o: ImgOptions, card: Card): ImageJob {
       return { output }
     }
     case 'imgResize':
+      if (o.resizeBy === 'filesize') return { output: { format: 'same', quality: 92, targetBytes: targetBytesOf(o), shrinkToTarget: true, neverLarger: true, keepMetadata: false, keepAnimation: true } }
       return {
-        resize:
-          o.resizeBy === 'percent'
-            ? { by: 'percent', percent: o.percent }
-            : o.resizeBy === 'longest'
-              ? { by: 'longest', pixels: o.longest, noEnlarge: o.noEnlarge }
-              : { by: 'pixels', width: o.width, height: o.height, fit: o.keepShape ? 'max' : 'exact', noEnlarge: o.noEnlarge },
+        resize: o.resizeBy === 'percent' ? { by: 'percent', percent: o.percent } : { by: 'pixels', width: o.width, height: o.height, fit: o.fit, noEnlarge: o.noEnlarge, turn: o.fit === 'max' && o.turn },
         output: { format: 'same', quality: 90, keepMetadata: false, keepAnimation: true }
       }
     case 'imgCrop': {
@@ -249,13 +254,14 @@ export function previewLine(tool: ImageToolId, o: ImgOptions, card: Card, t: T):
   const info = card.info!
   switch (tool) {
     case 'imgResize': {
+      if (o.resizeBy === 'filesize') return t('img.atMost', { size: fileSizeText(o, t) })
       const job = jobFor(tool, o, card)
       const s = resizedSize(info.width, info.height, job.resize!)
       return `${s.width} × ${s.height}`
     }
     case 'imgConvert':
     case 'imgToJpg':
-      return `.${o.format === 'jpg' ? o.ext : formatSpec(o.format).ext[0]}`
+      return o.format === 'jpg' && o.ext !== 'jpg' ? `JPG (.${o.ext})` : formatSpec(o.format).label
     case 'imgRotate': {
       const angle = (((card.rotate + o.angle) % 360) + 360) % 360
       return angle || o.flipH || o.flipV ? [angle ? `${angle}°` : '', o.flipH ? t('img.flipH') : '', o.flipV ? t('img.flipV') : ''].filter(Boolean).join(' · ') : null
@@ -280,10 +286,91 @@ export function previewLine(tool: ImageToolId, o: ImgOptions, card: Card, t: T):
   }
 }
 
+/**
+ * A warning on one card, before anything runs (iLoveIMG shows each picture's result; Adobe Express
+ * warns when a size would enlarge): what this picture will lose or how it will look worse. Said
+ * per picture, so a batch shows which ones are affected.
+ */
+export function cardNotes(tool: ImageToolId, o: ImgOptions, card: Card, t: T): Array<{ text: string; warn: boolean }> {
+  const info = card.info
+  if (!info) return []
+  // As the engine decides: an animation is a picture of several frames in a format that animates;
+  // other several-page pictures (a TIFF of scanned pages) give their first page only.
+  const animated = info.frames > 1 && formatSpec(info.format).animation === true && info.format !== 'pdf'
+  const pages = info.frames > 1 && !animated && info.format !== 'pdf'
+  const out: Array<{ text: string; warn: boolean }> = []
+  if (tool === 'imgResize') {
+    if (pages) out.push({ text: t('img.note.firstPage'), warn: true })
+    if (o.resizeBy === 'filesize') {
+      if (animated) out.push({ text: t('img.note.animSize'), warn: true })
+      // Kept as it is when re-saving would not make it smaller (neverLarger).
+      else if (info.size <= targetBytesOf(o)) out.push({ text: t('img.note.underSize'), warn: false })
+      return out
+    }
+    const job = jobFor(tool, o, card)
+    const s = resizedSize(info.width, info.height, job.resize!)
+    if (s.width === info.width && s.height === info.height) {
+      // Smaller than the size asked for and kept so ("Don't enlarge"), or truly that size already.
+      const free = resizedSize(info.width, info.height, { ...job.resize!, noEnlarge: false } as typeof job.resize & object)
+      out.push({ text: t(free.width !== info.width || free.height !== info.height ? 'img.note.notEnlarged' : 'img.note.unchanged'), warn: false })
+    } else if (s.width > info.width || s.height > info.height) out.push({ text: t('img.note.enlarged'), warn: true })
+  } else if (tool === 'imgConvert' || tool === 'imgToJpg') {
+    const spec = formatSpec(o.format)
+    if (info.hasAlpha && !spec.alpha) out.push({ text: t('img.note.toBackground'), warn: true })
+    if (animated && (!spec.animation || !o.keepAnimation)) out.push({ text: t('img.note.firstFrame'), warn: true })
+    if (pages) out.push({ text: t('img.note.firstPage'), warn: true })
+    if (info.format === o.format) out.push({ text: t('img.note.sameFormat', { format: spec.label }), warn: false })
+  }
+  return out
+}
+
+/**
+ * Resize's file size mode: the most bytes each picture may take. Counted in thousands, not 1024s:
+ * an upload form that allows "100 KB" may check 100,000 bytes, and 102,400 would be refused.
+ */
+export function targetBytesOf(o: Pick<ImgOptions, 'fileSize' | 'fileUnit'>): number {
+  return Math.max(1024, Math.round(o.fileSize * (o.fileUnit === 'mb' ? 1_000_000 : 1000)))
+}
+
+/** "100 KB", "1.5 MB" as typed (Arabic-Indic digits in Arabic), not recomputed from bytes. */
+export function fileSizeText(o: Pick<ImgOptions, 'fileSize' | 'fileUnit'>, t: T): string {
+  const language = useStore.getState().settings?.language ?? 'en'
+  const n = language === 'ar' ? o.fileSize.toLocaleString('ar-EG') : String(o.fileSize)
+  return `${n} ${t(o.fileUnit === 'mb' ? 'img.mb' : 'img.kb')}`
+}
+
+/**
+ * Sizes people resize to (PowerToys' named sizes, Adobe Express' social sizes): picking one fills
+ * the width, height and fit; typing another number shows "Custom size" (Squoosh, Photoshop's Fit To).
+ * A square box with "fit inside" is a longest side. Social and ID sizes fill and crop: they must
+ * come out exactly that size.
+ */
+const SIZE_PRESETS: Array<{ id: 'long1080' | 'long1600' | 'long2048' | 'hd' | 'fhd' | '4k' | 'square' | 'portrait' | 'story' | 'video' | 'banner' | 'passport'; width: number; height: number; fit: ImgOptions['fit']; turn?: boolean }> = [
+  { id: 'long1080', width: 1080, height: 1080, fit: 'max' },
+  { id: 'long1600', width: 1600, height: 1600, fit: 'max' },
+  { id: 'long2048', width: 2048, height: 2048, fit: 'max' },
+  { id: 'hd', width: 1280, height: 720, fit: 'max', turn: false },
+  { id: 'fhd', width: 1920, height: 1080, fit: 'max', turn: false },
+  { id: '4k', width: 3840, height: 2160, fit: 'max', turn: false },
+  { id: 'square', width: 1080, height: 1080, fit: 'cover' },
+  { id: 'portrait', width: 1080, height: 1350, fit: 'cover' },
+  { id: 'story', width: 1080, height: 1920, fit: 'cover' },
+  { id: 'video', width: 1280, height: 720, fit: 'cover' },
+  { id: 'banner', width: 1500, height: 500, fit: 'cover' },
+  { id: 'passport', width: 413, height: 531, fit: 'cover' }
+]
+
+/** Convert's quality levels, in words first (iLoveIMG); the number only for "Custom" (Squoosh). */
+const QUALITY_LEVELS = [
+  { id: 'small', quality: 70 },
+  { id: 'balanced', quality: 85 },
+  { id: 'best', quality: 95 }
+] as const
+
 /** A short note under the options (what happens to transparency, animation, metadata). */
 export function outputNote(tool: ImageToolId, o: ImgOptions, t: T): string | null {
   if (tool === 'imgCompress') return t('img.note.compress')
-  if (tool === 'imgConvert' || tool === 'imgToJpg') return formatSpec(o.format).alpha ? null : t('img.note.noAlpha')
+  if (tool === 'imgConvert' || tool === 'imgToJpg') return null
   if (tool === 'imgFrames') return t('img.note.frames')
   if (tool === 'imgGif') return t('img.note.gif')
   if (tool === 'imgUpscale') return t('ai.note.upscale')
@@ -453,7 +540,9 @@ export function ImageOptions({
       )
 
     case 'imgResize': {
-      const sel = selected?.info
+      const both = !!(o.width && o.height)
+      const preset = SIZE_PRESETS.find((p) => p.width === o.width && p.height === o.height && p.fit === o.fit)?.id ?? 'custom'
+      const chip = (on: boolean): string => clsx('h-7 min-w-12 rounded-md border px-2 text-[12px] font-medium tabular-nums', on ? 'border-accent bg-accent-soft text-accent' : 'border-line text-muted hover:border-faint')
       return (
         <>
           <Section title={t('img.resizeBy')}>
@@ -463,55 +552,97 @@ export function ImageOptions({
               options={[
                 { value: 'pixels', label: t('img.byPixels') },
                 { value: 'percent', label: t('img.byPercent') },
-                { value: 'longest', label: t('img.byLongest') }
+                { value: 'filesize', label: t('img.bySize') }
               ]}
             />
           </Section>
           {o.resizeBy === 'pixels' && (
-            <Section title={o.keepShape ? t('img.maxSize') : t('img.exactSize')}>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1">
-                  <span className="text-[12px] text-muted">{t('img.width')}</span>
-                  <AutoNumber value={o.width} onChange={(width) => setOpts({ width })} placeholder={t('img.auto')} suffix="px" />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[12px] text-muted">{t('img.height')}</span>
-                  <AutoNumber value={o.height} onChange={(height) => setOpts({ height })} placeholder={t('img.auto')} suffix="px" />
-                </label>
-              </div>
-              <Check checked={o.keepShape} onChange={(keepShape) => setOpts({ keepShape })} label={t('img.keepShape')} hint={o.keepShape ? t('img.keepShapeHint') : t('img.exactHint')} />
-            </Section>
+            <>
+              <Section title={t('img.sizePreset')}>
+                <Select
+                  value={preset}
+                  label={t('img.sizePreset')}
+                  onChange={(id) => {
+                    const p = SIZE_PRESETS.find((x) => x.id === id)
+                    if (p) setOpts({ width: p.width, height: p.height, fit: p.fit, ...(p.turn === undefined ? {} : { turn: p.turn }) })
+                  }}
+                  options={[{ value: 'custom', label: t('img.preset.custom') }, ...SIZE_PRESETS.map((p) => ({ value: p.id, label: t(`img.preset.${p.id}`) }))]}
+                />
+              </Section>
+              <Section title={t('img.widthHeight')}>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[12px] text-muted">{t('img.width')}</span>
+                    <AutoNumber value={o.width} onChange={(width) => setOpts({ width })} placeholder={t('img.auto')} suffix="px" />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[12px] text-muted">{t('img.height')}</span>
+                    <AutoNumber value={o.height} onChange={(height) => setOpts({ height })} placeholder={t('img.auto')} suffix="px" />
+                  </label>
+                </div>
+                <p className={clsx('text-[11px] leading-snug', !o.width && !o.height ? 'text-warn' : 'text-muted')}>{!o.width && !o.height ? t('img.noSizeGiven') : t('img.dimensionsHint')}</p>
+              </Section>
+              {both && (
+                <Section title={t('img.whenShapeDiffers')}>
+                  <Choices
+                    value={o.fit}
+                    onChange={(fit) => setOpts({ fit })}
+                    options={(['max', 'cover', 'exact'] as const).map((f) => ({ value: f, label: t(`img.fit.${f}`), hint: t(`img.fit.${f}Hint`) }))}
+                  />
+                </Section>
+              )}
+              {both && o.fit === 'max' && o.width !== o.height && <Check checked={o.turn} onChange={(turn) => setOpts({ turn })} label={t('img.turn')} hint={t('img.turnHint')} />}
+              <Check checked={o.noEnlarge} onChange={(noEnlarge) => setOpts({ noEnlarge })} label={t('img.noEnlarge')} hint={t('img.noEnlargeHint')} />
+            </>
           )}
           {o.resizeBy === 'percent' && (
-            <Section title={t('img.newSize')}>
-              <Segmented
-                value={String(o.percent)}
-                onChange={(v) => setOpts({ percent: Number(v) })}
-                options={[
-                  { value: '75', label: t('img.smaller', { percent: 25 }) },
-                  { value: '50', label: t('img.smaller', { percent: 50 }) },
-                  { value: '25', label: t('img.smaller', { percent: 75 }) }
-                ]}
-              />
-              <Range label={t('img.percentOfSize')} value={o.percent} onChange={(percent) => setOpts({ percent })} min={1} max={400} suffix="%" />
-            </Section>
-          )}
-          {o.resizeBy === 'longest' && (
-            <Section title={t('img.longestSide')}>
-              <div className="w-40">
-                <NumberInput value={o.longest} onChange={(longest) => setOpts({ longest })} min={1} max={100_000} suffix="px" />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[640, 1080, 1280, 1600, 1920, 2560, 3840].map((p) => (
-                  <button key={p} type="button" onClick={() => setOpts({ longest: p })} className={clsx('h-7 rounded-md border px-2 text-[12px] tabular-nums', o.longest === p ? 'border-accent bg-accent-soft text-accent' : 'border-line text-muted hover:border-faint')}>
-                    {p}
+            <Section title={t('img.percentPresets')}>
+              <div className="flex flex-wrap gap-1.5" dir="ltr">
+                {[25, 50, 75, 150, 200].map((p) => (
+                  <button key={p} type="button" aria-pressed={o.percent === p} onClick={() => setOpts({ percent: p })} className={chip(o.percent === p)}>
+                    {p}%
                   </button>
                 ))}
               </div>
+              <Range label={t('img.percentOfOriginal')} value={o.percent} onChange={(percent) => setOpts({ percent })} min={1} max={400} suffix="%" />
+              <p className="text-[11px] leading-snug text-muted">{t('img.percentHint')}</p>
             </Section>
           )}
-          {o.resizeBy !== 'percent' && <Check checked={o.noEnlarge} onChange={(noEnlarge) => setOpts({ noEnlarge })} label={t('img.noEnlarge')} />}
-          {sel && <p className="text-[11px] text-muted">{t('img.selectedSize', { name: selected!.name, width: sel.width, height: sel.height })}</p>}
+          {o.resizeBy === 'filesize' && (
+            <Section title={t('img.maxFileSize')}>
+              <div className="flex items-center gap-2">
+                <div className="w-32">
+                  <NumberInput value={o.fileSize} onChange={(fileSize) => setOpts({ fileSize })} min={o.fileUnit === 'mb' ? 0.01 : 5} max={o.fileUnit === 'mb' ? 2000 : 2_000_000} step={o.fileUnit === 'mb' ? 0.1 : 1} />
+                </div>
+                <Segmented
+                  value={o.fileUnit}
+                  onChange={(fileUnit) => setOpts({ fileUnit, fileSize: fileUnit === o.fileUnit ? o.fileSize : fileUnit === 'mb' ? Math.max(0.01, Math.round(o.fileSize / 10) / 100) : Math.max(5, Math.round(o.fileSize * 1000)) })}
+                  options={[
+                    { value: 'kb', label: t('img.kb') },
+                    { value: 'mb', label: t('img.mb') }
+                  ]}
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    [100, 'kb'],
+                    [200, 'kb'],
+                    [500, 'kb'],
+                    [1, 'mb']
+                  ] as const
+                ).map(([n, unit]) => {
+                  const on = o.fileSize === n && o.fileUnit === unit
+                  return (
+                    <button key={`${n}${unit}`} type="button" aria-pressed={on} data-file-size={`${n}${unit}`} onClick={() => setOpts({ fileSize: n, fileUnit: unit })} className={chip(on)}>
+                      {fileSizeText({ fileSize: n, fileUnit: unit }, t)}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-[11px] leading-snug text-muted">{t('img.fileSizeHint')}</p>
+            </Section>
+          )}
         </>
       )
     }
@@ -843,27 +974,43 @@ export function ImageOptions({
     case 'imgConvert':
     default: {
       const spec = formatSpec(o.format)
+      const level = o.qualityCustom ? 'custom' : (QUALITY_LEVELS.find((l) => l.quality === o.quality)?.id ?? 'custom')
+      const good = isGoodFor(o.format) ? t(`fmt.good.${o.format}`) : null
       return (
         <>
           {tool === 'imgConvert' && (
             <Section title={t('img.convertTo')}>
               <FormatPicker value={o.format} onChange={(format) => setOpts({ format })} />
-              <p className="text-[11px] text-muted">{spec.name}</p>
-            </Section>
-          )}
-          {o.format === 'jpg' && (
-            <Section title={t('img.extension')}>
-              <Segmented
-                value={o.ext}
-                onChange={(ext) => setOpts({ ext })}
-                options={['jpg', 'jpeg', 'jfif', 'jpe'].map((e) => ({ value: e, label: `.${e}` }))}
-              />
+              <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-surface-2 px-3 py-2" data-format-facts="">
+                <p className="text-[12px] font-semibold">{spec.label}</p>
+                {good && <p className="text-[12px] leading-snug text-muted">{good}</p>}
+                <div className="flex flex-wrap gap-1.5">
+                  <Fact on={spec.alpha} label={spec.alpha ? t('img.fact.alpha') : t('img.fact.noAlpha')} />
+                  {(spec.animation || anyAnimated) && <Fact on={!!spec.animation} label={spec.animation ? t('img.fact.animation') : t('img.fact.noAnimation')} />}
+                </div>
+              </div>
             </Section>
           )}
           {spec.quality && (
             <Section title={t('img.quality')}>
               {o.format !== 'jpg' && <Check checked={o.lossless} onChange={(lossless) => setOpts({ lossless })} label={t('img.lossless')} hint={t('img.losslessHint')} />}
-              {!(o.lossless && o.format !== 'jpg') && <Range label={t('img.quality')} value={o.quality} onChange={(quality) => setOpts({ quality })} min={1} max={100} suffix="%" />}
+              {!(o.lossless && o.format !== 'jpg') && (
+                <>
+                  <Segmented
+                    value={level}
+                    onChange={(id) => {
+                      const l = QUALITY_LEVELS.find((x) => x.id === id)
+                      setOpts(l ? { quality: l.quality, qualityCustom: false } : { qualityCustom: true })
+                    }}
+                    options={[
+                      ...QUALITY_LEVELS.map((l) => ({ value: l.id as string, label: t(`img.quality.${l.id}`), hint: t('img.qualityUsed', { quality: l.quality }) })),
+                      { value: 'custom', label: t('img.quality.custom') }
+                    ]}
+                  />
+                  {level === 'custom' && <Range label={t('img.quality')} value={o.quality} onChange={(quality) => setOpts({ quality, qualityCustom: true })} min={1} max={100} suffix="%" />}
+                  <p className="text-[11px] leading-snug text-muted">{t(`img.quality.${level}Hint`)}</p>
+                </>
+              )}
             </Section>
           )}
           {o.format === 'png' && <Check checked={o.palette} onChange={(palette) => setOpts({ palette })} label={t('img.palette')} hint={t('img.paletteHint')} />}
@@ -879,12 +1026,60 @@ export function ImageOptions({
             </Section>
           )}
           {anyAnimated && spec.animation && <Check checked={o.keepAnimation} onChange={(keepAnimation) => setOpts({ keepAnimation })} label={t('img.keepAnimation')} />}
-          {anyAnimated && !spec.animation && <p className="text-[11px] text-muted">{t('img.firstFrameOnly')}</p>}
           <Switch checked={o.keepMetadata} onChange={(keepMetadata) => setOpts({ keepMetadata })} label={t('img.keepMetadata')} hint={t('img.keepMetadataHint')} />
+          {o.format === 'jpg' && (
+            <Section title={t('img.extension')}>
+              <Select value={o.ext} label={t('img.extension')} onChange={(ext) => setOpts({ ext })} options={['jpg', 'jpeg', 'jfif', 'jpe'].map((e) => ({ value: e, label: `.${e}`, hint: e === 'jpg' ? t('img.recommended') : undefined }))} />
+            </Section>
+          )}
         </>
       )
     }
   }
+}
+
+/** One fact about a format (keeps transparency, can be animated), green when it can. */
+function Fact({ on, label }: { on: boolean; label: string }) {
+  return (
+    <span className={clsx('inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium', on ? 'bg-ok/12 text-ok' : 'bg-line/60 text-muted')}>
+      {on ? <CheckIcon size={12} strokeWidth={2.5} /> : <Minus size={12} strokeWidth={2.5} />}
+      {label}
+    </span>
+  )
+}
+
+/** Formats with a "good for" line: the ones people pick most. */
+const GOOD_FOR = ['jpg', 'png', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'pdf', 'jxl'] as const
+const isGoodFor = (f: FormatId): f is (typeof GOOD_FOR)[number] => (GOOD_FOR as readonly string[]).includes(f)
+
+/**
+ * Choices with a line each saying what they do, always visible (PowerToys' Fit / Fill / Stretch):
+ * a choice that crops or squeezes must not surprise.
+ */
+function Choices<V extends string>({ value, onChange, options }: { value: V; onChange: (v: V) => void; options: Array<{ value: V; label: string; hint: string }> }) {
+  return (
+    <div className="flex flex-col gap-1" role="radiogroup">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
+          data-choice={o.value}
+          onClick={() => onChange(o.value)}
+          className={clsx('flex items-start gap-2.5 rounded-lg border px-3 py-2 text-start text-[13px] transition-colors', o.value === value ? 'border-accent bg-accent-soft/60' : 'border-line hover:border-faint')}
+        >
+          <span className={clsx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2', o.value === value ? 'border-accent' : 'border-faint')}>
+            {o.value === value && <span className="h-2 w-2 rounded-full bg-accent" />}
+          </span>
+          <span className="flex flex-col gap-0.5">
+            <span className={clsx(o.value === value && 'font-medium')}>{o.label}</span>
+            <span className="text-[11px] leading-snug text-muted">{o.hint}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  )
 }
 
 /**

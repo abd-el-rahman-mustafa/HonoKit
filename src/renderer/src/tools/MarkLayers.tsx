@@ -241,6 +241,9 @@ export function MarksStage({
             if (l.tile) {
               const gw = (w * (1 + l.gap)) | 0
               const gh = (h * (1 + l.gap)) | 0
+              // A tile larger than the picture is centred on it, as the engine cuts it (tools.ts marksStep).
+              const ox = gw > W ? (W - gw) / 2 : 0
+              const oy = gh > H ? (H - gh) / 2 : 0
               return (
                 <div
                   key={l.id}
@@ -253,7 +256,7 @@ export function MarksStage({
                 >
                   {Array.from({ length: Math.ceil(H / Math.max(4, gh)) + 1 }, (_, r) =>
                     Array.from({ length: Math.ceil(W / Math.max(4, gw)) + 1 }, (_, c) => (
-                      <img key={`${r}-${c}`} src={shown} alt="" draggable={false} className="absolute max-w-none select-none" style={{ width: w, height: h, left: c * gw + (gw - w) / 2, top: r * gh + (gh - h) / 2, transform: `rotate(${l.rotate}deg)` }} />
+                      <img key={`${r}-${c}`} src={shown} alt="" draggable={false} className="absolute max-w-none select-none" style={{ width: w, height: h, left: ox + c * gw + (gw - w) / 2, top: oy + r * gh + (gh - h) / 2, transform: `rotate(${l.rotate}deg)` }} />
                     ))
                   )}
                 </div>

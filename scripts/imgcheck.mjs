@@ -41,6 +41,7 @@ const runs = [
       'tool.imgInfo': 'معلومات الصورة وبياناتها',
       'img.level.strong': 'قوي',
       'img.byPercent': 'النسبة المئوية',
+      'img.bySize': 'حجم الملف',
       'img.right': 'يمينًا',
       'img.startOver': 'البدء من جديد',
       'img.backToPictures': 'العودة إلى الصور',

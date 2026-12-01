@@ -17,7 +17,9 @@ export const ResizeSchema = z.discriminatedUnion('by', [
     height: z.number().int().min(1).max(100_000).nullable(),
     /** 'max': fit inside width × height, keeping the shape; 'exact': exactly that size. */
     fit: z.enum(['max', 'exact', 'cover']),
-    noEnlarge: z.boolean()
+    noEnlarge: z.boolean(),
+    /** 'max' only: a landscape box is turned for portrait pictures (and the other way), so a mixed batch comes out alike. */
+    turn: z.boolean().optional()
   }),
   z.object({ by: z.literal('percent'), percent: z.number().min(1).max(1000) }),
   /** The longest side becomes this many pixels. */
@@ -33,9 +35,11 @@ export function resizedSize(width: number, height: number, resize: Resize): { wi
     if (resize.noEnlarge && scale >= 1) return { width, height }
     return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
   }
-  const w = resize.width
-  const h = resize.height
+  let w = resize.width
+  let h = resize.height
   if (!w && !h) return { width, height }
+  // Fit inside a box turned to the picture's own orientation (PowerToys' "ignore orientation").
+  if (resize.turn && resize.fit === 'max' && w && h && w !== h && w > h !== width > height && width !== height) [w, h] = [h, w]
   let out: { width: number; height: number }
   if (resize.fit === 'max' || !w || !h) {
     const scale = Math.min(w ? w / width : Infinity, h ? h / height : Infinity)
@@ -43,7 +47,9 @@ export function resizedSize(width: number, height: number, resize: Resize): { wi
   } else out = { width: w, height: h }
   if (resize.noEnlarge && (out.width > width || out.height > height)) {
     if (resize.fit === 'max' || !w || !h) return { width, height }
-    out = { width: Math.min(out.width, width), height: Math.min(out.height, height) }
+    // The box made smaller as a whole, so it keeps the shape asked for (a square post stays square).
+    const scale = Math.min(width / out.width, height / out.height)
+    out = { width: Math.max(1, Math.round(out.width * scale)), height: Math.max(1, Math.round(out.height * scale)) }
   }
   return out
 }
@@ -129,6 +135,11 @@ export const OutputSchema = z.object({
   lossless: z.boolean().optional(),
   /** Aim for at most this many bytes (lossy formats): the quality is lowered until it fits. */
   targetBytes: z.number().int().min(1024).max(2_000_000_000).optional(),
+  /**
+   * Resize's "file size" mode: reach targetBytes with a quality no lower than 60, and make the
+   * picture smaller in pixels when that is not enough (lossless formats: pixels only).
+   */
+  shrinkToTarget: z.boolean().optional(),
   background: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   keepMetadata: z.boolean().optional(),
   progressive: z.boolean().optional(),

@@ -94,6 +94,76 @@ describe('jobs', () => {
     expect(out.quality).toBeLessThan(90)
   })
 
+  it('file size mode: keeps the quality at 60 or more and takes pixels away instead', async () => {
+    const p = await photo('e2.jpg', 1200, 900)
+    const at60 = await runImageJob(p, { output: { format: 'jpg', quality: 60 } })
+    const target = Math.round(at60.data.length / 4)
+    const out = await runImageJob(p, { resize: undefined, output: { format: 'jpg', targetBytes: target, shrinkToTarget: true } })
+    expect(out.data.length).toBeLessThanOrEqual(target)
+    expect(out.quality).toBeGreaterThanOrEqual(60)
+    expect(out.width).toBeLessThan(1200)
+    expect(out.width / out.height).toBeCloseTo(1200 / 900, 1)
+    expect(out.missedTarget).toBeFalsy()
+    // A target the picture already meets leaves its pixels alone.
+    const easy = await runImageJob(p, { output: { format: 'jpg', targetBytes: at60.data.length * 3, shrinkToTarget: true } })
+    expect([easy.width, easy.height]).toEqual([1200, 900])
+    // PNG is lossless: only pixels can go.
+    const png = await runImageJob(p, { output: { format: 'png', targetBytes: 40_000, shrinkToTarget: true } })
+    expect(png.data.length).toBeLessThanOrEqual(40_000)
+    expect(png.width).toBeLessThan(1200)
+  })
+
+  it('file size mode keeps a thin strip\'s shape and writes an opaque PNG without alpha (QA, §134)', async () => {
+    // A 4000 × 40 noisy strip: each side stopping at 16 px squeezed it to 1200 × 16.
+    const noise = Buffer.alloc(4000 * 40 * 3)
+    for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761) >>> 24
+    const p = join(folder, 'strip.png')
+    writeFileSync(p, await sharp(noise, { raw: { width: 4000, height: 40, channels: 3 } }).png().toBuffer())
+    const out = await runImageJob(p, { output: { format: 'png', targetBytes: 20_000, shrinkToTarget: true } })
+    expect(out.data.length).toBeLessThanOrEqual(20_000)
+    expect(out.width / out.height).toBeGreaterThan(90)
+    expect((await sharp(out.data).metadata()).hasAlpha).toBe(false)
+  })
+
+  it('says when an animation could not be brought under the size, and never uses a quality below 60 for it', async () => {
+    const p = await gif('anim-size.gif')
+    const out = await runImageJob(p, { output: { format: 'same', targetBytes: 1024, shrinkToTarget: true, keepAnimation: true } })
+    expect(out.frames).toBe(3)
+    expect(out.missedTarget).toBe(out.data.length > 1024)
+    const webp = join(folder, 'anim-size.webp')
+    writeFileSync(webp, (await runImageJob(p, { output: { format: 'webp', keepAnimation: true } })).data)
+    const w = await runImageJob(webp, { output: { format: 'same', targetBytes: 1024, shrinkToTarget: true, keepAnimation: true } })
+    expect(w.quality ?? 60).toBeGreaterThanOrEqual(60)
+  })
+
+  it('a picture with an alpha channel but no see-through pixel is not transparent', async () => {
+    const solid = join(folder, 'opaque-rgba.png')
+    writeFileSync(solid, await sharp({ create: { width: 64, height: 64, channels: 4, background: { r: 10, g: 120, b: 200, alpha: 1 } } }).png().toBuffer())
+    expect((await describeImage(solid)).hasAlpha).toBe(false)
+    const clear = join(folder, 'clear-rgba.png')
+    writeFileSync(clear, await sharp({ create: { width: 64, height: 64, channels: 4, background: { r: 10, g: 120, b: 200, alpha: 0.5 } } }).png().toBuffer())
+    expect((await describeImage(clear)).hasAlpha).toBe(true)
+  })
+
+  it('writes the size the card showed, even for a thin strip (fit inside)', async () => {
+    const p = join(folder, 'thin.png')
+    writeFileSync(p, await sharp({ create: { width: 4000, height: 40, channels: 3, background: '#808080' } }).png().toBuffer())
+    const resize = { by: 'pixels' as const, width: 1920, height: 1080, fit: 'max' as const, noEnlarge: true }
+    const out = await runImageJob(p, { resize, output: { format: 'png' } })
+    expect([out.width, out.height]).toEqual([resizedSize(4000, 40, resize).width, resizedSize(4000, 40, resize).height])
+  })
+
+  it('turns a landscape box for portrait pictures when asked', () => {
+    const box = { by: 'pixels' as const, width: 1920, height: 1080, fit: 'max' as const, noEnlarge: false }
+    expect(resizedSize(3000, 4000, box)).toEqual({ width: 810, height: 1080 })
+    expect(resizedSize(3000, 4000, { ...box, turn: true })).toEqual({ width: 1080, height: 1440 })
+    expect(resizedSize(4000, 3000, { ...box, turn: true })).toEqual({ width: 1440, height: 1080 })
+    // Fill and crop without enlarging: the whole box is made smaller, so a square stays square.
+    expect(resizedSize(1600, 1067, { by: 'pixels', width: 1080, height: 1080, fit: 'cover', noEnlarge: true })).toEqual({ width: 1067, height: 1067 })
+    // Fill and stretch keep the box as given.
+    expect(resizedSize(3000, 4000, { ...box, fit: 'cover', turn: true })).toEqual({ width: 1920, height: 1080 })
+  })
+
   it('strips metadata unless asked to keep it', async () => {
     const p = await photo('f.jpg')
     const stripped = await runImageJob(p, { output: { format: 'jpg' } })
@@ -155,6 +225,15 @@ describe('watermark marks', () => {
     // Tiles of 80×20 with a 40×10 border each side: the first mark covers (40…120, 10…30).
     expect(await red(out.data, 80, 20)).toBe(true)
     expect(await red(out.data, 80 + 160, 20 + 40)).toBe(true)
+  })
+
+  it('centres a repeated mark wider than the picture with its gap (it was cut from the corner)', async () => {
+    const p = await photo('w5.jpg', 800, 600)
+    const out = await runImageJob(p, { marks: { layers: [{ source: { png: await stamp() }, x: 0.5, y: 0.5, width: 0.87, rotate: 0, opacity: 1, tile: { gap: 1 } }] }, output: { format: 'png' } })
+    // The mark is 696 × 174 px: centred, it runs from x 52 to 748; the second row from y 435 (the photo's red corner block is in the first).
+    expect(await red(out.data, 60, 500)).toBe(true)
+    expect(await red(out.data, 740, 500)).toBe(true)
+    expect(await red(out.data, 30, 500)).toBe(false)
   })
 
   it('adds meme bands above and below', async () => {

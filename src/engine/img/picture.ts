@@ -91,7 +91,7 @@ export async function openBytes(bytes: Uint8Array, name: string, options: { page
         frames: pages,
         delays: meta.delay ?? [],
         loop: meta.loop ?? 0,
-        hasAlpha: meta.hasAlpha ?? false,
+        hasAlpha: meta.hasAlpha ? await seeThrough(buffer, pages) : false,
         size: buffer.length,
         density: meta.density ?? null,
         pipeline: (animated = false) => sharp(buffer, { limitInputPixels: LIMIT, animated: animated && pages > 1, autoOrient: true, failOn: 'none' })
@@ -163,6 +163,20 @@ export async function pagesAsPng(bytes: Uint8Array, name: string): Promise<Uint8
         return new Uint8Array(await (decoded.density ? png.withMetadata({ density: decoded.density }) : png).png().toBuffer())
       })
     )
+  }
+}
+
+/**
+ * Whether a picture with an alpha channel really has a see-through pixel: screenshots and many GIFs
+ * carry one that is opaque everywhere, and were warned of losing a transparency they do not have.
+ * A still is checked at most 512 pixels wide (a lone see-through pixel still lowers the average).
+ */
+async function seeThrough(buffer: Buffer, pages: number): Promise<boolean> {
+  try {
+    const s = pages > 1 ? sharp(buffer, { limitInputPixels: LIMIT, animated: true }) : sharp(buffer, { limitInputPixels: LIMIT }).resize(512, 512, { fit: 'inside', withoutEnlargement: true })
+    return !(await s.stats()).isOpaque
+  } catch {
+    return true
   }
 }
 

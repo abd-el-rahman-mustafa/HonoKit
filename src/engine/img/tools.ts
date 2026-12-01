@@ -70,7 +70,8 @@ async function rotateStep(r: Raw, rotate: Rotate): Promise<Raw> {
 async function resizeStep(r: Raw, resize: Resize): Promise<Raw> {
   const size = resizedSize(r.width, r.height, resize)
   if (size.width === r.width && size.height === r.height) return r
-  const fit = resize.by === 'pixels' && resize.width && resize.height ? (resize.fit === 'exact' ? 'fill' : resize.fit === 'cover' ? 'cover' : 'inside') : 'fill'
+  // The size is worked out already: 'inside' would redo it from one rounded side (4000×40 gave 1900×19, the card said 1920×19).
+  const fit = resize.by === 'pixels' && resize.width && resize.height && resize.fit === 'cover' ? 'cover' : 'fill'
   return rawOf(fromRaw(r).resize(size.width, size.height, { fit, kernel: 'lanczos3' }))
 }
 
@@ -114,7 +115,9 @@ async function marksStep(r: Raw, marks: Marks, stamps: Buffer[]): Promise<Raw> {
       // picture: sharp refuses an overlay bigger than what it is laid on (found by imgcheck, §77).
       const cw = info.width + 2 * gx
       const ch = info.height + 2 * gy
-      if (cw > W || ch > H) cell = await sharp(cell).extract({ left: 0, top: 0, width: Math.min(cw, W), height: Math.min(ch, H) }).png().toBuffer()
+      // It is cut around its middle, so the mark stays centred (cut from the corner, a mark 87 % of
+      // the picture wide showed its gap and half its words, the rest off the picture).
+      if (cw > W || ch > H) cell = await sharp(cell).extract({ left: cw > W ? Math.floor((cw - W) / 2) : 0, top: ch > H ? Math.floor((ch - H) / 2) : 0, width: Math.min(cw, W), height: Math.min(ch, H) }).png().toBuffer()
       overlays.push({ input: cell, tile: true, gravity: 'northwest' })
       continue
     }
@@ -172,6 +175,52 @@ export async function upscaleStep(r: Raw, factor: 2 | 4, progress?: (fraction: n
     const raw = await rawOf(fromRaw(r).resize(r.width * factor, r.height * factor, { kernel: 'lanczos3' }))
     return { raw, method: { kind: 'smooth-upscale', reason } }
   }
+}
+
+/**
+ * Resize's "file size" mode (imresizer, Caesium): at most `target` bytes. A lossy format is tried at
+ * quality 60 first: when even that is too big, the picture is made smaller in pixels (by the square
+ * root of the size still to lose) and tried again; once 60 fits, the highest quality up to 92 that
+ * fits is searched. A lossless format is made smaller in pixels only. A quality below 60 is never
+ * used: past it photos turn blocky, and fewer pixels look better at the same size. One scale for
+ * both sides keeps the shape (a 4000 × 40 strip was squeezed when each side stopped at 16 pixels);
+ * an opaque picture is written without an alpha channel (a PNG was 14 % bigger with one).
+ */
+async function shrinkToTarget(make: () => Sharp, options: EncodeOptions, target: number, lossy: boolean): Promise<Encoded & { quality?: number; missedTarget?: boolean }> {
+  const full = await rawOf(make())
+  const opaque = (await fromRaw(full).stats()).isOpaque
+  const at = (w: number, h: number): Sharp => {
+    const s = w === full.width && h === full.height ? fromRaw(full) : fromRaw(full).resize(w, h, { fit: 'fill', kernel: 'lanczos3' })
+    return opaque ? s.removeAlpha() : s
+  }
+  const top = Math.min(92, options.quality ?? 92)
+  let scale = 1
+  let smallest: (Encoded & { quality?: number }) | null = null
+  for (let round = 0; round < 12; round++) {
+    const w = Math.max(1, Math.round(full.width * scale))
+    const h = Math.max(1, Math.round(full.height * scale))
+    const floor = lossy ? { ...(await encode(at(w, h), { ...options, quality: 60 })), quality: 60 } : await encode(at(w, h), options)
+    if (floor.data.length <= target) {
+      if (!lossy || top <= 60) return floor
+      // 60 fits: the highest quality that fits, binary search between 61 and the top, five tries at most.
+      let best: Encoded & { quality?: number } = floor
+      let low = 61
+      let high = top
+      for (let i = 0; i < 5 && low <= high; i++) {
+        const q = Math.round((low + high) / 2)
+        const out = await encode(at(w, h), { ...options, quality: q })
+        if (out.data.length <= target) {
+          best = { ...out, quality: q }
+          low = q + 1
+        } else high = q - 1
+      }
+      return best
+    }
+    if (!smallest || floor.data.length < smallest.data.length) smallest = floor
+    if (Math.max(w, h) <= 16) break
+    scale *= Math.max(0.3, Math.min(0.95, Math.sqrt(target / floor.data.length) * 0.97))
+  }
+  return { ...smallest!, missedTarget: true }
 }
 
 /** Runs a job on one file. */
@@ -238,9 +287,13 @@ export async function runImageJob(path: string, job: ImageJob, progress?: (fract
     source = { delays: picture.delays, loop: picture.loop }
   }
 
+  if (job.output.targetBytes && job.output.shrinkToTarget && !animated) return { ...(await shrinkToTarget(make, options, job.output.targetBytes, LOSSY.has(target))), format: target, ext, method }
+
   if (job.output.targetBytes && LOSSY.has(target)) {
     // The highest quality that fits: a binary search, seven tries at most.
-    let low = 5
+    // Resize's file size mode never goes below 60 (an animation lands here: its frames keep their size).
+    const lowest = job.output.shrinkToTarget ? 60 : 5
+    let low = lowest
     let high = Math.min(95, job.output.quality ?? 95)
     let best: Encoded | null = null
     let bestQuality = low
@@ -254,10 +307,12 @@ export async function runImageJob(path: string, job: ImageJob, progress?: (fract
       } else high = q - 1
     }
     if (best) return { ...best, format: target, ext, quality: bestQuality, method }
-    const smallest = await encode(make(), { ...options, quality: 5 }, source)
-    return { ...smallest, format: target, ext, quality: 5, missedTarget: smallest.data.length > job.output.targetBytes, method }
+    const smallest = await encode(make(), { ...options, quality: lowest }, source)
+    return { ...smallest, format: target, ext, quality: lowest, missedTarget: smallest.data.length > job.output.targetBytes, method }
   }
-  return { ...(await encode(make(), options, source)), format: target, ext, method }
+  const plain = await encode(make(), options, source)
+  // A size asked for that this format cannot aim at (an animated GIF): said, not passed over.
+  return { ...plain, format: target, ext, method, missedTarget: job.output.targetBytes ? plain.data.length > job.output.targetBytes : undefined }
 }
 
 /** The picture's frames as RGBA (just the first unless `all`). */

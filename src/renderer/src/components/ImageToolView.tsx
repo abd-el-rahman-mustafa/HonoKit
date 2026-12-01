@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { ArrowRight, CircleAlert, CircleCheck, Eye, FolderOpen, ImagePlus, Plus, RefreshCw, RotateCcw, RotateCw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+import { ArrowRight, CircleAlert, CircleCheck, Eye, FolderOpen, ImagePlus, Info, Plus, RefreshCw, RotateCcw, RotateCw, SlidersHorizontal, Trash2, TriangleAlert, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { format as formatSpec } from '@shared/imageFormats'
 import type { DetectedRegion, Destination, ImageFileInfo, ImageRunResult } from '@shared/imageOps'
@@ -8,7 +8,7 @@ import { formatBytes } from '../i18n'
 import { handOverTo, isImageTool, openPicture, openTool, takeHandOver, toast, useStore, useT, type ImageToolId, type ToolId } from '../store'
 import { CompareStage, MethodLine, num, ResultFacts, ResultStrip, ResultThumb, ToolSwitcher, useBackLabel } from './ImageResults'
 import { toolEntry } from '../tools/catalogue'
-import { animateOptions, CropStage, defaultOptions, ImageOptions, InfoPanel, jobFor, outputNote, previewLine, type ImgOptions } from '../tools/ImageOptions'
+import { animateOptions, cardNotes, CropStage, defaultOptions, ImageOptions, InfoPanel, jobFor, outputNote, previewLine, type ImgOptions } from '../tools/ImageOptions'
 import { Button, Select, Spinner } from './ui'
 import { MarksStage, newTextLayer, widthForHeight, type MarkLayer } from '../tools/MarkLayers'
 import { memeBands } from '../tools/ImageOptions'
@@ -152,6 +152,8 @@ export function ImageToolView({ tool }: { tool: ImageToolId }) {
 
   const usable = cards.filter((c) => c.info && !c.failed)
   const noMarks = (tool === 'imgWatermark' || tool === 'imgMeme') && opts.layers.length === 0
+  // Resize by pixels with neither side given would only copy the pictures.
+  const noSize = tool === 'imgResize' && opts.resizeBy === 'pixels' && !opts.width && !opts.height
   const selectedCard = cards.find((c) => c.key === selected) ?? usable[0] ?? null
   const move = (from: number, to: number): void =>
     setCards((now) => {
@@ -356,6 +358,7 @@ export function ImageToolView({ tool }: { tool: ImageToolId }) {
                   const shownW = Math.min(width - 20, (boxH - 20) / ratio)
                   const shownH = shownW * ratio
                   const line = info ? previewLine(tool, opts, card, t) : null
+                  const notes = info && card.status !== 'failed' ? cardNotes(tool, opts, card, t) : []
                   return (
                     <div
                       key={card.key}
@@ -463,6 +466,12 @@ export function ImageToolView({ tool }: { tool: ImageToolId }) {
                             <span className="truncate">{line}</span>
                           </p>
                         ) : null}
+                        {notes.map((n) => (
+                          <p key={n.text} className={clsx('flex items-center gap-1 text-[11px] leading-tight', n.warn ? 'text-warn' : 'text-muted')} dir="auto" title={n.text} data-card-note="">
+                            {n.warn ? <TriangleAlert size={11} className="shrink-0" /> : <Info size={11} className="shrink-0" />}
+                            <span className="truncate">{n.text}</span>
+                          </p>
+                        ))}
                       </div>
                     </div>
                   )
@@ -499,7 +508,7 @@ export function ImageToolView({ tool }: { tool: ImageToolId }) {
                 )}
                 <button
                   type="button"
-                  disabled={usable.length < minimum || noMarks || (tool === 'imgBlur' && cards.some((c) => c.detecting))}
+                  disabled={usable.length < minimum || noMarks || noSize || (tool === 'imgBlur' && cards.some((c) => c.detecting))}
                   onClick={() => void run()}
                   className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 text-[14px] font-semibold text-accent-ink shadow-sm transition-[filter] hover:brightness-110 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                   data-imgtool-run=""
@@ -706,7 +715,7 @@ function ResultView({
                 {t('img.replaced')}
               </p>
             )}
-            {ok.some((c) => c.result?.missedTarget) && <p className="text-[12px] text-warn">{t('img.missedTarget')}</p>}
+            {ok.some((c) => c.result?.missedTarget) && <p className="text-[12px] text-warn">{t(tool === 'imgResize' ? 'img.missedSize' : 'img.missedTarget')}</p>}
             {failed.length > 0 && (
               <div className="flex flex-col gap-1 rounded-lg border border-danger/30 px-3 py-2">
                 <h3 className="text-[12px] font-semibold text-danger">{t('img.failedCount', { count: failed.length })}</h3>
