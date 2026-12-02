@@ -151,6 +151,20 @@ describe('add text', () => {
     snapshot('edit-add', bytes)
   })
 
+  it('keeps Greek and Cyrillic letters in every kind of font', async () => {
+    const words = ['Καλημέρα κόσμε', 'Привет, мир']
+    for (const style of [{ kind: 'sans' as const }, { kind: 'serif' as const }, { kind: 'mono' as const }, { kind: 'serif' as const, family: 'Times New Roman' }]) {
+      let bytes = await makeDocument()
+      for (const [i, text] of words.entries()) {
+        const r = await applyOperation(bytes, { op: 'addText', page: 0, x: 50, y: 300 + i * 30, text, size: 14, ...style })
+        bytes = r.bytes
+        expect(r.note?.key, `${style.kind} ${style.family ?? ''}: ${text}`).toBeUndefined()
+      }
+      const read = foldString(withDoc(bytes, (d) => extractText(d, 0)))
+      for (const text of words) expect(read, `${style.kind} ${style.family ?? ''}`).toContain(foldString(text))
+    }
+  })
+
   it('writes several lines', async () => {
     const { bytes } = await applyOperation(await makeDocument(), { op: 'addText', page: 0, x: 50, y: 120, text: 'First line\nSecond line', size: 12 })
     const lines = withDoc(bytes, (d) => extractLines(d, 0)).map((l) => l.text)
