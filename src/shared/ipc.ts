@@ -494,7 +494,7 @@ export interface PowerApi {
   /** Opens Windows Settings → Printers & scanners. */
   printerSettings(): Promise<Result<boolean>>
   /** Runs a batch workflow over PDF files; each result is a new file, or why it failed. */
-  runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }): Promise<Result<Array<{ input: string; output?: string; error?: string }>>>
+  runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }): Promise<Result<Array<{ input: string; output?: string; error?: string; step?: BatchStep['kind'] }>>>
   /** The PDFs directly inside a folder. */
   pdfsIn(folder: string): Promise<string[]>
   /** Where a flat form wants fields (Prepare a form › Detect fields). */

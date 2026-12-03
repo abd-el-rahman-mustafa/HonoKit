@@ -41,7 +41,7 @@ export function BatchView() {
   const [steps, setSteps] = useState<BatchStep[]>([{ kind: 'compress', level: 'medium' }])
   const [folder, setFolder] = useState<string | null>(null)
   const [suffix, setSuffix] = useState('-done')
-  const [results, setResults] = useState<Array<{ input: string; output?: string; error?: string }> | null>(null)
+  const [results, setResults] = useState<Array<{ input: string; output?: string; error?: string; step?: BatchStep['kind'] }> | null>(null)
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
   const saved = settings?.workflows ?? []
@@ -128,12 +128,13 @@ export function BatchView() {
             <ul className="flex max-h-[50vh] flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line" data-batch-files="">
               {files.map((f) => {
                 const r = results?.find((x) => x.input === f)
+                const why = r?.error ? (r.step ? t('batch.failedAt', { step: t(`batch.step.${r.step}` as Key), error: r.error }) : r.error) : undefined
                 return (
                   <li key={f} className="flex items-center gap-2 px-2.5 py-1.5 text-[12px]">
                     {r ? r.output ? <CheckCircle2 size={14} className="shrink-0 text-ok" /> : <XCircle size={14} className="shrink-0 text-danger" /> : null}
-                    <span className="min-w-0 flex-1 truncate" title={r?.error ?? f} dir="auto">
+                    <span className="min-w-0 flex-1 truncate" title={why ?? f} dir="auto">
                       {f.split(/[\\/]/).pop()}
-                      {r?.error && <span className="block truncate text-[11px] text-danger">{r.error}</span>}
+                      {why && <span className="block truncate text-[11px] text-danger">{why}</span>}
                     </span>
                     {r?.output && (
                       <button type="button" className="shrink-0 text-accent hover:underline" onClick={() => void window.api.showInFolder(r.output!)}>

@@ -19,6 +19,8 @@ export interface BatchResult {
   input: string
   output?: string
   error?: string
+  /** The step the file failed at; none when it failed before the steps (opening) or after them (saving). */
+  step?: BatchStep['kind']
 }
 
 function opFor(step: BatchStep, pages: number): OpInput | null {
@@ -53,6 +55,7 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
   const changes = steps.filter((s) => s.kind !== 'convert')
   for (const [i, file] of files.entries()) {
     progress(i / files.length, `${i + 1}/${files.length} · ${basename(file)}`)
+    let current: BatchStep['kind'] | undefined
     try {
       let bytes: Uint8Array = new Uint8Array(await readFile(file))
       const doc = openPdf(bytes)
@@ -61,16 +64,23 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
       const rights = locked ? null : rightsOf(doc)
       free(doc)
       if (locked) throw new PdfError('password-required', 'It needs a password to open.')
-      if (convert && rights) assertCanCopy(rights)
+      if (convert && rights) {
+        current = 'convert'
+        assertCanCopy(rights)
+        current = undefined
+      }
       for (const step of changes) {
         const op = opFor(step, pages)
+        current = step.kind
         if (op) bytes = (await applyOperation(bytes, op)).bytes
+        current = undefined
       }
       const folder = output.folder ?? dirname(file)
       await mkdir(folder, { recursive: true })
       const stem = `${basename(file, extname(file))}${output.suffix}`
       if (convert) {
         const target = freeName(folder, stem, `.${convert.format}`)
+        current = 'convert'
         const r = await exportOffice(bytes, { format: convert.format, layout: convert.layout ?? 'exact', removeTatweel: true, digits: 'keep', pageBreaks: false, pictureFolder: `${basename(target, extname(target))}_pictures` })
         await writeFile(target, r.bytes)
         if (r.extra.length) {
@@ -78,6 +88,7 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
           await mkdir(pictures, { recursive: true })
           for (const x of r.extra) await writeFile(join(pictures, x.name), x.bytes)
         }
+        current = undefined
         results.push({ input: file, output: target })
       } else {
         const final = openPdf(bytes)
@@ -92,7 +103,7 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
         results.push({ input: file, output: target })
       }
     } catch (error) {
-      results.push({ input: file, error: error instanceof Error ? error.message : String(error) })
+      results.push({ input: file, error: error instanceof Error ? error.message : String(error), ...(current ? { step: current } : {}) })
     }
   }
   progress(1)
