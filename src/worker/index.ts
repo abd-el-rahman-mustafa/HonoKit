@@ -85,7 +85,8 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   scanPdfPages: (path: string, folder: string) => sessions.scanPdfPages(path, folder),
   scanToPdf: (items: never[], goal: 'pages' | 'idcard' | 'book', paper: 'a4' | 'letter' | 'fit', name: string, rtl: boolean) => sessions.scanToPdf(items, goal, paper, name, rtl),
   openNew: (name: string, bytes: Uint8Array) => sessions.openBytes(name, bytes),
-  exportOffice: (id: string, options: never, path: string) => sessions.exportOffice(id, options, path),
+  // Stoppable, with progress on the document's Working box: reading unreadable lines takes a while (§138).
+  exportOffice: (id: string, options: never, path: string) => stoppable(`apply:${id}`, (signal) => sessions.exportOffice(id, options, path, { progress: progress('apply', id), signal })),
   signatures: (id: string) => sessions.signatures(id),
   documentFonts: (id: string) => sessions.documentFonts(id),
   detectFields: (id: string, page: number) => sessions.detectFields(id, page),
@@ -145,7 +146,7 @@ port.on('message', async (event: { data: Call }) => {
     const extra = typeof keyed.key === 'string' ? { key: keyed.key, ...(keyed.values && typeof keyed.values === 'object' ? { values: keyed.values } : {}) } : {}
     port.postMessage({ id, ok: false, error: { code, message, ...extra } })
   } finally {
-    if (method === 'apply' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
+    if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
     collectSoon()
   }
 })

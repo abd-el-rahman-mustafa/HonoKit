@@ -960,8 +960,11 @@ function lineOf(kept: Glyph[], horizontal: boolean, rtlGiven?: boolean): StyledL
   const tabular = /(\.\s?){4,}|…{2,}|_{4,}|(·\s?){3,}/.test(text) || tabStop
   // Lone letters the file maps to nothing (icons: an envelope before an address) are drawn apart
   // (office/build.ts): the line's box is its text's. A line mostly of them keeps its whole box (§68).
-  const icons = printed.filter((g, i) => g.c === UNMAPPED && printed[i - 1]?.c !== UNMAPPED && printed[i + 1]?.c !== UNMAPPED).map((g) => g.box)
-  const inked = icons.length && icons.length * 3 <= printed.length ? printed.filter((g) => g.c !== UNMAPPED) : printed
+  // Only those lone ones leave the box: runs of unmapped letters are text the line is read from (§138),
+  // and an Arabic line with "و" alone between two numbers lost both its ends.
+  const lone = printed.filter((g, i) => g.c === UNMAPPED && printed[i - 1]?.c !== UNMAPPED && printed[i + 1]?.c !== UNMAPPED)
+  const icons = lone.map((g) => g.box)
+  const inked = icons.length && icons.length * 3 <= printed.length ? printed.filter((g) => !lone.includes(g)) : printed
   const box: Box = [Math.min(...inked.map((g) => g.box[0])), Math.min(...inked.map((g) => g.box[1])), Math.max(...inked.map((g) => g.box[2])), Math.max(...inked.map((g) => g.box[3]))]
   return {
     ...(icons.length ? { icons } : {}),

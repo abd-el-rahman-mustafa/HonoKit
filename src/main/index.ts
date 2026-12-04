@@ -472,6 +472,8 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
         slideText: z.enum(['all', 'opening']).optional(),
         // Keep original fonts (§135): Word and PowerPoint embed the PDF's own fonts.
         keepFonts: z.boolean().optional(),
+        // Read lines the file maps to nothing with text recognition (§138).
+        readUnreadable: z.boolean().optional(),
         removeTatweel: z.boolean(),
         digits: z.enum(['keep', 'western', 'arabic'])
       })

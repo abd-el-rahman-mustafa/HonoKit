@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { FileCode2, FileImage, FileSpreadsheet, FileText, Presentation, Type } from 'lucide-react'
 import { useState } from 'react'
-import { openTool, runBusy, toast, useT, type DocView } from '../store'
+import { docJob, openTool, toast, useT, type DocView } from '../store'
 import { Button, Check, Field, Section, Select } from '../components/ui'
 import { PageScopeField, ToolFooter, usePageScope } from './common'
 import type { Key } from '../i18n'
@@ -33,6 +33,8 @@ export function ConvertTool({ view, initial = 'docx' }: { view: DocView; initial
   const [removeTatweel, setRemoveTatweel] = useState(true)
   // Word and PowerPoint (not a made presentation): embed the PDF's own fonts (§135).
   const [keepFonts, setKeepFonts] = useState(false)
+  // Lines the file maps to nothing: read by text recognition instead of kept as pictures (§138).
+  const [readUnreadable, setReadUnreadable] = useState(true)
   const [digits, setDigits] = useState<'keep' | 'western' | 'arabic'>('keep')
   const [openAfter, setOpenAfter] = useState(true)
   const [sheets, setSheets] = useState<'page' | 'tables'>('page')
@@ -40,8 +42,13 @@ export function ConvertTool({ view, initial = 'docx' }: { view: DocView; initial
   const convert = async (): Promise<void> => {
     const path = await window.api.pickExportPath(view.info.name, format)
     if (!path) return
-    const r = await runBusy(t('convert.working'), () =>
-      window.api.exportOffice(view.info.id, { format, pages: scope.pages ?? (scope.scope === 'all' ? null : scope.preview), pageBreaks, layout: format === 'pptx' ? slideLayout : layout, slideText, removeTatweel, digits, sheets, keepFonts: canKeepFonts && keepFonts }, path)
+    // The document's own Working box, with Stop: reading lines can take a minute on an old newspaper page.
+    const r = await docJob(view.info.id, t('convert.working'), () =>
+      window.api.exportOffice(
+        view.info.id,
+        { format, pages: scope.pages ?? (scope.scope === 'all' ? null : scope.preview), pageBreaks, layout: format === 'pptx' ? slideLayout : layout, slideText, removeTatweel, digits, sheets, keepFonts: canKeepFonts && keepFonts, readUnreadable: format !== 'xlsx' && readUnreadable },
+        path
+      )
     )
     if (!r) return
     if (openAfter) void window.api.openConverted(r.path)
@@ -111,6 +118,7 @@ export function ConvertTool({ view, initial = 'docx' }: { view: DocView; initial
         )}
         {/* After the layout it depends on, for Word and PowerPoint alike. */}
         {canKeepFonts && <Check checked={keepFonts} onChange={setKeepFonts} label={t('convert.keepFonts')} hint={t('convert.keepFontsHint')} />}
+        {format !== 'xlsx' && <Check checked={readUnreadable} onChange={setReadUnreadable} label={t('convert.readUnreadable')} hint={t('convert.readUnreadableHint')} />}
         {format === 'pptx' && slideLayout === 'deck' && (
           <Field label={t('convert.slideText')}>
             <Select

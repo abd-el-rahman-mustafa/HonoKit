@@ -28,6 +28,11 @@ export interface BuildOptions {
   art?: boolean
   /** Flowing writers: drawings with many parts (a chart, a logo) become pictures, their labels with them. */
   figures?: boolean
+  /**
+   * The writer embeds the PDF's own fonts (keepfonts.ts, §135): text in a font whose map gives the
+   * wrong letters is then kept as it is, since the kept font draws it right (§138).
+   */
+  keepFonts?: boolean
   /** Set by buildModel (digits 'keep'): fonts that draw Arabic-Indic digit codes as Western digits (digitshapes.ts). */
   westernDigits?: WesternDigits
 }
@@ -251,7 +256,70 @@ function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
  * headlines came out doubled ("أمأريكا"). An icon stands apart: a space or the line's end beside it.
  */
 const BROKEN_WORD = new RegExp(`[\\p{L}\\p{M}\\p{N}]${UNMAPPED}|${UNMAPPED}[\\p{L}\\p{M}\\p{N}]`, 'u')
-const pictureLine = (text: string): boolean => unreadable(text) || text.includes(UNMAPPED + UNMAPPED) || BROKEN_WORD.test(text)
+export const pictureLine = (text: string): boolean => unreadable(text) || text.includes(UNMAPPED + UNMAPPED) || BROKEN_WORD.test(text)
+
+/**
+ * Letters ordinary text is made of: ASCII letters, digits and the usual punctuation, Arabic (every
+ * block), dashes, quotes, bullets and the ellipsis, the no-break space, guillemets. Code points,
+ * not a pattern, so no invisible mark can slip into the source (CLAUDE.md).
+ */
+const PLAIN: Array<[number, number]> = [
+  [0x20, 0x5a],
+  [0x61, 0x7a],
+  [0xa0, 0xa0],
+  [0xab, 0xab],
+  [0xbb, 0xbb],
+  [0x600, 0x6ff],
+  [0x750, 0x77f],
+  [0x8a0, 0x8ff],
+  [0xfb50, 0xfdff],
+  [0xfe70, 0xfeff],
+  [0x2010, 0x2027],
+  [0xfffd, 0xfffd]
+]
+/** ASCII marks text rarely has, which old Arabic fonts' codes are full of (the tatweel comes out as "`"). */
+const RARE_ASCII = new Set([...'`^~|\\{}<>[]_'])
+const odd = (c: string): boolean => {
+  const cp = c.codePointAt(0)!
+  return RARE_ASCII.has(c) || !PLAIN.some(([a, b]) => cp >= a && cp <= b)
+}
+
+/**
+ * Fonts whose text map gives the wrong letters (§138): old Arabic newspaper fonts map their glyphs
+ * to Latin-1 and symbol codes ("IQGó```°U" for "صدارة"), so the text is gibberish while the page
+ * looks right. Measured on 15 real papers: such fonts have 26–67 % odd letters, every other font
+ * under 2 % (accented French would be under 10 %).
+ */
+export function garbledFonts(lines: StyledLine[]): Set<string> {
+  const count = new Map<string, { n: number; odd: number }>()
+  for (const l of lines)
+    for (const r of l.runs) {
+      const c = count.get(r.font) ?? { n: 0, odd: 0 }
+      for (const ch of r.text) {
+        if (!ch.trim() || ch === UNMAPPED) continue
+        c.n++
+        if (odd(ch)) c.odd++
+      }
+      count.set(r.font, c)
+    }
+  return new Set([...count].filter(([, c]) => c.n >= 8 && c.odd / c.n >= 0.2).map(([font]) => font))
+}
+
+/** Most of the line is in such a font and reads as gibberish (a line of only its digits is fine). */
+export function garbledLine(line: StyledLine, fonts: Set<string>): boolean {
+  if (!fonts.size) return false
+  let n = 0
+  let inFonts = 0
+  let strange = 0
+  for (const r of line.runs)
+    for (const ch of r.text) {
+      if (!ch.trim() || ch === UNMAPPED) continue
+      n++
+      if (fonts.has(r.font)) inFonts++
+      if (odd(ch)) strange++
+    }
+  return n > 0 && inFonts / n >= 0.5 && strange / n >= 0.15
+}
 
 /** Such lines grouped where they touch: a masthead of several lines is one area. */
 function unreadableAreas(lines: StyledLine[]): Box[] {
@@ -757,14 +825,31 @@ function placedPage(doc: PdfDoc, pageIndex: number, width: number, height: numbe
 /** "Page 3 of 10" → "page # of #": the same running line on every page, whatever its numbers. */
 const runningKey = (text: string): string => foldString(text).replace(/[0-9٠-٩]+/g, '#').replace(/\s+/g, ' ').trim()
 
-export function buildModel(doc: PdfDoc, options: BuildOptions): DocModel {
-  const count = doc.countPages()
-  const targets = options.pages ?? Array.from({ length: count }, (_, i) => i)
-  const pageLines = targets.map((p) => {
+/** A page's lines as the model starts from them: readable ones, and those the file maps to nothing (§68). */
+export interface PageLines {
+  index: number
+  geometry: { width: number; height: number }
+  lines: StyledLine[]
+  unreadable: StyledLine[]
+}
+
+export function pageLinesOf(doc: PdfDoc, options: Pick<BuildOptions, 'pages' | 'keepFonts'>): PageLines[] {
+  const targets = options.pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)
+  return targets.map((p) => {
     const all = styledLines(doc, p, { reading: true, links: true }).filter((l) => l.horizontal)
-    // Lines the file maps to nothing are left out of the text and come back as pictures (§68).
-    return { index: p, geometry: pageGeometry(doc, p), lines: all.filter((l) => !pictureLine(l.text)), unreadable: all.filter((l) => pictureLine(l.text)) }
+    // Lines the file maps to nothing are left out of the text and come back as pictures (§68),
+    // unless text recognition read them first (ocrlines.ts, §138).
+    // Gibberish from a font whose map gives the wrong letters is no better (§138): unless the
+    // writer keeps that font (§135), which draws the right glyphs from those very codes.
+    const garbled = options.keepFonts ? new Set<string>() : garbledFonts(all)
+    const lost = (l: StyledLine): boolean => pictureLine(l.text) || garbledLine(l, garbled)
+    const { width, height } = pageGeometry(doc, p)
+    return { index: p, geometry: { width, height }, lines: all.filter((l) => !lost(l)), unreadable: all.filter(lost) }
   })
+}
+
+export function buildModel(doc: PdfDoc, options: BuildOptions, pageLines: PageLines[] = pageLinesOf(doc, options)): DocModel {
+  const targets = pageLines.map((pl) => pl.index)
   if (options.digits === 'keep') {
     const pages = pageLines.filter((pl) => pl.lines.some((l) => hasIndicDigits(l.text))).map((pl) => pl.index)
     if (pages.length) options = { ...options, westernDigits: westernDrawnFonts(doc, pages) }

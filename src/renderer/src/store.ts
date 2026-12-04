@@ -886,6 +886,36 @@ export async function apply(id: string, op: OpInput, label: string): Promise<App
   }
 }
 
+/**
+ * Long work on a document that does not change it (Convert with text recognition, §138): the
+ * document's own Working box with Stop, as a change has, so other tabs stay usable meanwhile.
+ */
+export async function docJob<T>(id: string, label: string, make: () => Promise<Result<T>>): Promise<T | undefined> {
+  if (get().jobs[id]) {
+    toast('info', t('job.wait'))
+    return undefined
+  }
+  await commitTyping(id)
+  set((s) => ({ jobs: { ...s.jobs, [id]: label } }))
+  try {
+    const result = await make()
+    if (!result.ok && result.error.code === 'cancelled') {
+      if (get().docs[id]) toast('info', t('job.stopped'))
+      return undefined
+    }
+    return unwrap(result)
+  } catch (error) {
+    toast('error', messageFor(error))
+    return undefined
+  } finally {
+    set((s) => {
+      const jobs = { ...s.jobs }
+      delete jobs[id]
+      return { jobs }
+    })
+  }
+}
+
 /** Stop on the Working box: the document's running change ends and the document stays as it was. */
 export function stopJob(id: string): void {
   void window.api.stop(id, 'apply')

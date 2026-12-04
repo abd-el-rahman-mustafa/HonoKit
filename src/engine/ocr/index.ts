@@ -28,7 +28,7 @@ const HAS_TEXT = 30
 /** Pages are read at this resolution: scans are usually 200–300 dpi, and S5 measured 150 dpi on print. */
 const DPI = 200
 
-async function readLine(engine: OcrEngine, line: RgbaImage, language: OcrOptions['language']): Promise<Reading> {
+export async function readLine(engine: OcrEngine, line: RgbaImage, language: OcrOptions['language']): Promise<Reading> {
   if (language === 'en') return engine.read(line, 'latin')
   const arabic = await engine.read(line, 'arabic')
   if (language === 'ar' || /[؀-ۿ]/.test(arabic.text)) return arabic

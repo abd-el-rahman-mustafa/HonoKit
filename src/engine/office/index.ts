@@ -1,6 +1,7 @@
 import { PdfError } from '../errors'
 import { free, mupdf, openPdf, type PdfDoc } from '../mupdf'
-import { buildModel, type BuildOptions } from './build'
+import { buildModel, pageLinesOf, type BuildOptions } from './build'
+import { readUnreadableLines, type ReadOptions } from './ocrlines'
 import { writeDeck } from './deck'
 import { writeDocx } from './docx'
 import type { StyleRun } from '../paragraphs'
@@ -36,6 +37,11 @@ export interface ExportOptions extends BuildOptions {
   sheets?: XlsxMode
   /** Word and PowerPoint (keeping the look or flowing; not 'deck'): embed the PDF's own fonts (keepfonts.ts, §135). */
   keepFonts?: boolean
+  /**
+   * Word, PowerPoint, Markdown and text: read lines the file maps to nothing with text recognition
+   * (ocrlines.ts, §138) instead of keeping them as pictures. Slower: a fraction of a second a line.
+   */
+  readUnreadable?: boolean
 }
 
 export interface ExportResult {
@@ -46,12 +52,26 @@ export interface ExportResult {
   paragraphs: number
   tables: number
   pictures: number
+  /** Lines the file maps to nothing that text recognition turned into text (§138). */
+  read: number
 }
 
 export function modelOf(bytes: Uint8Array, options: BuildOptions, password?: string): DocModel {
   const doc = openPdf(bytes, password)
   try {
     return buildModel(doc, options)
+  } finally {
+    free(doc)
+  }
+}
+
+/** The model, with lines the file maps to nothing read by text recognition first (ocrlines.ts, §138). */
+export async function modelRead(bytes: Uint8Array, options: BuildOptions, password?: string, read: ReadOptions = {}): Promise<{ model: DocModel; read: number }> {
+  const doc = openPdf(bytes, password)
+  try {
+    const lines = pageLinesOf(doc, options)
+    const r = await readUnreadableLines(doc, lines, read)
+    return { model: buildModel(doc, options, lines), read: r.read }
   } finally {
     free(doc)
   }
@@ -84,21 +104,25 @@ function coverOf(bytes: Uint8Array, index: number, password?: string): { data: U
   }
 }
 
-export async function exportOffice(bytes: Uint8Array, options: ExportOptions, password?: string): Promise<ExportResult> {
+export async function exportOffice(bytes: Uint8Array, options: ExportOptions, password?: string, run: ReadOptions = {}): Promise<ExportResult> {
   const layout = options.layout ?? 'exact'
   const deck = options.format === 'pptx' && layout === 'deck'
   // Writers that place things where they were take the page's drawings (art); flowing ones its charts as pictures.
   const art = (options.format === 'pptx' && !deck) || (options.format === 'docx' && layout === 'exact')
   // Slides are not justified: the tatweel that stretched Arabic words to justify the PDF's lines goes.
   const removeTatweel = options.removeTatweel || deck
-  const model = modelOf(bytes, { ...options, removeTatweel, art, figures: !art && (options.format === 'docx' || options.format === 'md' || deck) }, password)
+  // The PDF's own fonts are embedded only by Word and by PowerPoint keeping the look (§135).
+  const keeping = !!options.keepFonts && (options.format === 'docx' || (options.format === 'pptx' && !deck))
+  const buildOptions: BuildOptions = { ...options, keepFonts: keeping, removeTatweel, art, figures: !art && (options.format === 'docx' || options.format === 'md' || deck) }
+  // Excel leaves such lines out (a sheet is for data, §68): nothing to read there.
+  const { model, read } = options.readUnreadable && options.format !== 'xlsx' ? await modelRead(bytes, buildOptions, password, run) : { model: modelOf(bytes, buildOptions, password), read: 0 }
   if (options.format === 'xlsx') {
     const doc = openPdf(bytes, password)
     try {
       const pages = options.pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)
       const tables = model.pages.flatMap((p) => p.blocks).filter((b) => b.kind === 'table').length
       if ((options.sheets ?? 'page') === 'tables' && tables === 0) throw new PdfError('unsupported', 'No ruled tables were found. Choose "A sheet for each page" instead.')
-      return { bytes: await writeXlsx(doc, model, pages, options.sheets ?? 'page'), extra: [], pages: model.pages.length, paragraphs: 0, tables, pictures: 0 }
+      return { bytes: await writeXlsx(doc, model, pages, options.sheets ?? 'page'), extra: [], pages: model.pages.length, paragraphs: 0, tables, pictures: 0, read: 0 }
     } finally {
       free(doc)
     }
@@ -111,14 +135,15 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
     // Table cells hold pictures too: their lines the file maps to nothing (§68); and positioned writers' drawings.
     pictures:
       blocks.reduce((n, b) => n + (b.kind === 'picture' ? 1 : b.kind === 'table' ? b.rows.flat().reduce((m, c) => m + c.pictures.length, 0) : 0), 0) +
-      model.pages.reduce((n, p) => n + p.drawn.filter((d) => d.kind === 'picture').length, 0)
+      model.pages.reduce((n, p) => n + p.drawn.filter((d) => d.kind === 'picture').length, 0),
+    read
   }
   const shapes = model.pages.reduce((n, p) => n + p.drawn.length, 0)
   if (stats.paragraphs + stats.tables + stats.pictures + shapes === 0) {
     throw new PdfError('unsupported', 'No text or pictures were found. A scanned PDF needs text recognition (OCR) first.')
   }
   if (options.format === 'docx' || (options.format === 'pptx' && !deck)) learnFallbacks(fontSamples(model))
-  if (options.keepFonts && (options.format === 'docx' || (options.format === 'pptx' && !deck))) {
+  if (keeping) {
     // A font that cannot be kept never stops the export: it goes out with the stand-ins, as without the option.
     let doc: PdfDoc | null = null
     try {

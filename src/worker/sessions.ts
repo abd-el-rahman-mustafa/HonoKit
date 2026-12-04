@@ -508,12 +508,12 @@ export class Sessions {
 
   // --- export to Office -------------------------------------------------------------
 
-  async exportOffice(id: string, options: { format: OfficeFormat; pages: number[] | null; pageBreaks: boolean; layout?: 'exact' | 'flow' | 'deck'; slideText?: 'all' | 'opening'; removeTatweel: boolean; digits: 'keep' | 'western' | 'arabic'; sheets?: 'page' | 'tables'; keepFonts?: boolean }, path: string): Promise<{ path: string; pages: number; paragraphs: number; tables: number; pictures: number }> {
+  async exportOffice(id: string, options: { format: OfficeFormat; pages: number[] | null; pageBreaks: boolean; layout?: 'exact' | 'flow' | 'deck'; slideText?: 'all' | 'opening'; removeTatweel: boolean; digits: 'keep' | 'western' | 'arabic'; sheets?: 'page' | 'tables'; keepFonts?: boolean; readUnreadable?: boolean }, path: string, run: { progress?: (fraction: number, message?: string) => void; signal?: AbortSignal } = {}): Promise<{ path: string; pages: number; paragraphs: number; tables: number; pictures: number; read: number }> {
     const s = this.get(id)
     assertCanCopy(rightsOf(s.doc))
     const folder = `${basename(path, extname(path))}_pictures`
     const { pages, ...rest } = options
-    const r = await exportOffice(s.bytes, { ...rest, ...(pages ? { pages } : {}), pictureFolder: folder }, s.password)
+    const r = await exportOffice(s.bytes, { ...rest, ...(pages ? { pages } : {}), pictureFolder: folder }, s.password, run)
     await mkdir(dirname(path), { recursive: true })
     // Through staging files (§93): a failed write never leaves a half-written document.
     await writeStaged(path, r.bytes)
@@ -522,7 +522,7 @@ export class Sessions {
       await mkdir(dir, { recursive: true })
       for (const f of r.extra) await writeStaged(join(dir, f.name), f.bytes)
     }
-    return { path, pages: r.pages, paragraphs: r.paragraphs, tables: r.tables, pictures: r.pictures }
+    return { path, pages: r.pages, paragraphs: r.paragraphs, tables: r.tables, pictures: r.pictures, read: r.read }
   }
 
   // --- compare ------------------------------------------------------------------

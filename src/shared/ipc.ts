@@ -525,7 +525,7 @@ export interface PowerApi {
   /** Asks where to save a converted file; the extension follows the format. */
   pickExportPath(suggestedName: string, format: 'docx' | 'pptx' | 'xlsx' | 'md' | 'txt'): Promise<string | null>
   /** PDF → Word / PowerPoint / Markdown / text, written to `path` (Markdown's pictures in a folder beside it). */
-  exportOffice(id: string, options: { format: 'docx' | 'pptx' | 'xlsx' | 'md' | 'txt'; pages: number[] | null; pageBreaks: boolean; layout?: 'exact' | 'flow' | 'deck'; slideText?: 'all' | 'opening'; removeTatweel: boolean; digits: 'keep' | 'western' | 'arabic'; sheets?: 'page' | 'tables'; keepFonts?: boolean }, path: string): Promise<Result<{ path: string; pages: number; paragraphs: number; tables: number; pictures: number }>>
+  exportOffice(id: string, options: { format: 'docx' | 'pptx' | 'xlsx' | 'md' | 'txt'; pages: number[] | null; pageBreaks: boolean; layout?: 'exact' | 'flow' | 'deck'; slideText?: 'all' | 'opening'; removeTatweel: boolean; digits: 'keep' | 'western' | 'arabic'; sheets?: 'page' | 'tables'; keepFonts?: boolean; readUnreadable?: boolean }, path: string): Promise<Result<{ path: string; pages: number; paragraphs: number; tables: number; pictures: number; read: number }>>
   /** Opens a file this session converted, in the app Windows uses for it. */
   openConverted(path: string): Promise<void>
   /** Compares two documents or texts word by word. */
