@@ -2,7 +2,7 @@ import { detectDirection } from './bidi'
 import { fromDingbats, isDingbatsFont } from './dingbats'
 import { free, mupdf, type PdfDoc } from './mupdf'
 import { repairLigatureOrder, UNMAPPED } from './text'
-import { clustersOf, joinPieces, readingOrder, splitAtGaps } from './readorder'
+import { bracketsAsRead, clustersOf, joinPieces, readingOrder, splitAtGaps } from './readorder'
 
 /**
  * Lines of text with their style, and the paragraphs they form.
@@ -192,26 +192,156 @@ export interface Drawn {
   x: number
   y: number
   advance: number
+  /** A Type 3 glyph MuPDF draws itself (type3Direct): the colour of its paths. */
+  colour?: [number, number, number]
+}
+
+const HAIR = new mupdf.StrokeState({ lineCap: 'Butt', lineJoin: 'Miter', lineWidth: 0, miterLimit: 10 })
+
+/**
+ * Whether the page's fonts (forms one level down included) have a Type 3 font. LibreOffice writes a
+ * font it cannot embed as TrueType (a variable font: Cairo) as Type 3 glyphs (d0) that take the text's colour;
+ * MuPDF draws those itself, as paths, and gives their text only to be ignored: MuPDF's text has them
+ * in black, and loses the letter drawn after its mark ("نادٍ" came out "نا ٍ"; decisions §137).
+ */
+function usesType3(doc: PdfDoc, pageIndex: number): boolean {
+  const taken: Array<{ destroy(): void }> = []
+  const take = <T extends { destroy(): void } | null | undefined>(o: T): T => {
+    if (o) taken.push(o)
+    return o
+  }
+  const R = (o: mupdf.PDFObject): mupdf.PDFObject => (o.isIndirect() ? take(o.resolve()) : o)
+  const inFonts = (res: mupdf.PDFObject): boolean => {
+    const fonts = R(take(res.get('Font')))
+    let found = false
+    if (fonts.isDictionary())
+      fonts.forEach((f) => {
+        const font = R(take(f))
+        const st = font.isDictionary() ? take(font.get('Subtype')) : null
+        if (st && st.isName() && st.asName() === 'Type3') found = true
+      })
+    return found
+  }
+  try {
+    if (!('findPage' in doc)) return false
+    const res = take(doc.findPage(pageIndex).getInheritable('Resources'))
+    if (!res) return false
+    const top = R(res)
+    if (!top.isDictionary()) return false
+    if (inFonts(top)) return true
+    const xo = R(take(top.get('XObject')))
+    let found = false
+    if (xo.isDictionary())
+      xo.forEach((x) => {
+        const form = R(take(x))
+        const r = form.isStream() ? R(take(form.get('Resources'))) : null
+        if (r && r.isDictionary() && inFonts(r)) found = true
+      })
+    return found
+  } catch {
+    return false
+  } finally {
+    for (const o of taken) {
+      try {
+        o.destroy()
+      } catch {
+        /* freed */
+      }
+    }
+  }
+}
+
+/** A glyph as drawn, with all the letters its code stands for (a cluster: "نّ", "لًا"). */
+export interface Streamed {
+  s: string
+  font: string
+  x: number
+  y: number
+  advance: number
+  size: number
+  colour: [number, number, number]
+  /** A Type 3 glyph MuPDF drew itself (its text came to be ignored). */
+  type3: boolean
 }
 
 /**
- * Every glyph the page draws, as a device sees it (reading lines only, and only on pages where MuPDF's
- * text has letters or marks at zero width — Chrome's Arabic): MuPDF's text loses some of them.
+ * Every glyph the page draws, as a device sees it (reading lines only): MuPDF's text loses some of
+ * them. `drawn`: letters drawn as text on pages where MuPDF's text has letters or marks at zero width
+ * (Chrome's Arabic), and with `type3` every Type 3 glyph MuPDF draws itself, with its colour
+ * (usesType3). `stream`: every glyph, as drawn, for rebuildClustered.
  */
-function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: Glyph[] }>): Drawn[] {
-  if (!pieces.some((p) => p.glyphs.some((g) => g.width < 0.01 && g.c.trim() !== ''))) return []
+function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: Glyph[] }>, type3: boolean): { drawn: Drawn[]; stream: Streamed[] } {
+  const zeroWidth = pieces.some((p) => p.glyphs.some((g) => g.width < 0.01 && g.c.trim() !== ''))
+  if (!zeroWidth && !type3) return { drawn: [], stream: [] }
   const drawn: Drawn[] = []
+  const stream: Streamed[] = []
+  // The last path filled before a glyph drawn as paths: that glyph's own, in its colour.
+  let lastFill: { box: Box; colour: [number, number, number] } | null = null
+  // A glyph's further letters come as glyph -1: they join the cluster of the glyph before.
+  const join = (s: string): void => {
+    const last = stream[stream.length - 1]
+    if (last) last.s += s
+  }
   const device = new mupdf.Device({
-    fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
+    fillPath(path: mupdf.Path, _evenOdd: boolean, ctm: mupdf.Matrix, cs: mupdf.ColorSpace, colour: number[]) {
+      if (!type3) return
+      try {
+        lastFill = { box: path.getBounds(HAIR, ctm) as Box, colour: toRgb(Array.from(colour ?? [])) }
+      } catch {
+        lastFill = null
+      }
+      free(path, cs)
+    },
+    ignoreText(text: mupdf.Text, ctm: mupdf.Matrix) {
+      const fill = lastFill
+      lastFill = null
+      if (!type3 || !fill) return free(text)
+      let mine = false
+      text.walk({
+        showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
+          if (unicode < 32 || unicode > 0x10ffff || (unicode >= 0xd800 && unicode <= 0xdfff) || wmode !== 0) return
+          try {
+            const s = String.fromCodePoint(unicode).normalize('NFKC')
+            const m = mupdf.Matrix.concat(trm, ctm)
+            if (glyph < 0) {
+              if (!mine) return
+              join(s)
+              // A glyph's further letters (lam-alef's alef): as one glyph, as Chrome's "لا" is. Not a mark
+              // ("تِ" is one glyph here): the letter must stay alone to be found again.
+              const last = drawn[drawn.length - 1]
+              if (last && last.colour && /^\p{L}$/u.test(s)) last.s += s
+              return
+            }
+            const size = Math.hypot(m[0], m[1])
+            const advance = font.advanceGlyph(glyph, 0) * size
+            // Its own paths: around where it is drawn (a mark's sit beside its origin).
+            mine = fill.box[2] >= m[4] - size && fill.box[0] <= m[4] + advance + size && fill.box[3] >= m[5] - size * 1.5 && fill.box[1] <= m[5] + size
+            if (!mine) return
+            drawn.push({ s, font: font.getName(), x: m[4], y: m[5], advance, colour: fill.colour })
+            stream.push({ s, font: font.getName(), x: m[4], y: m[5], advance, size, colour: fill.colour, type3: true })
+          } catch {
+            /* skipped */
+          }
+        }
+      })
+      free(text)
+    },
+    fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace, colour: number[]) {
+      lastFill = null
+      const rgb = toRgb(Array.from(colour ?? []))
       text.walk({
         showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
           // Nothing may throw back into MuPDF while it draws (its heap breaks): codes beyond Unicode are skipped.
-          if (unicode < 32 || unicode > 0x10ffff || (unicode >= 0xd800 && unicode <= 0xdfff) || wmode !== 0 || glyph < 0) return
+          if (unicode < 32 || unicode > 0x10ffff || (unicode >= 0xd800 && unicode <= 0xdfff) || wmode !== 0) return
           try {
             const s = String.fromCodePoint(unicode).normalize('NFKC')
-            if (s !== ' ' && !/^\p{L}{1,2}$/u.test(s)) return
+            if (glyph < 0) return join(s)
             const m = mupdf.Matrix.concat(trm, ctm)
-            drawn.push({ s, font: font.getName(), x: m[4], y: m[5], advance: font.advanceGlyph(glyph, 0) * Math.hypot(m[0], m[1]) })
+            const size = Math.hypot(m[0], m[1])
+            const advance = font.advanceGlyph(glyph, 0) * size
+            stream.push({ s, font: font.getName(), x: m[4], y: m[5], advance, size, colour: rgb, type3: false })
+            if (!zeroWidth || (s !== ' ' && !/^\p{L}{1,2}$/u.test(s))) return
+            drawn.push({ s, font: font.getName(), x: m[4], y: m[5], advance })
           } catch {
             /* skipped */
           }
@@ -226,7 +356,7 @@ function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: G
     page.run(device, mupdf.Matrix.identity)
   } catch {
     // A page that fails to draw keeps MuPDF's text as it is.
-    return []
+    return { drawn: [], stream: [] }
   } finally {
     try {
       device.close()
@@ -235,7 +365,272 @@ function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: G
     }
     free(device)
   }
-  return drawn
+  return { drawn, stream }
+}
+
+/**
+ * Fonts whose text MuPDF reads wrong, and the page draws right (decisions §137). LibreOffice gives
+ * each Arabic letter its whole cluster in the text map ("نّ", "دً", "لًا") and draws each mark as a
+ * glyph of its own at zero width, mapped to rubbish ("9", "?") in a TrueType font, or to the mark in
+ * a Type 3 font, whose glyph is reused with another word's cluster ("ي" read "يً" in "تأسيسه"). MuPDF's
+ * text loses letters, doubles marks and moves them ("ك ّونّّ", "متكاماًالًل").
+ *
+ * For such a font (a Type 3 font MuPDF draws itself; or one with zero-width glyphs mapped to no mark
+ * while its letters carry marks), its letters are rebuilt from the glyphs drawn: each letter glyph
+ * gives its letters, and each mark drawn on it a mark: its own when it maps to one; else the mark its
+ * code stands for, learnt where such a glyph sits on a letter whose map has the mark (a shadda's
+ * code reads "9" everywhere, and sits on "نّ"); else its letter's marks in turn. A mark only in a
+ * letter's map, with none drawn, is not there.
+ */
+/**
+ * What the unmapped mark glyphs of each font stand for, learnt over the whole document: LibreOffice
+ * writes a glyph's text map from its first use, so a letter glyph's marks are its own at its first
+ * use only (the د of "واحدًا" maps to "دً", and is drawn again under a shadda in "فيعدّها"). There, the
+ * unmapped glyphs drawn on it (just before it) are its marks, in turn. Read once per document.
+ */
+const learntByDoc = new WeakMap<object, Map<string, Map<string, string>>>()
+
+const bracketsByDoc = new WeakMap<object, boolean>()
+
+/**
+ * How the file names brackets in right-to-left lines, from its first line that has a pair (MuPDF's
+ * text, up to 100 pages): as read (true: LibreOffice and Chrome name the glyph drawn at the right of
+ * "(البطاقات)" "(", though it is shaped ")"), or as drawn. A page without a pair follows it: a card's
+ * lone «متحذلقة» came out reversed, as its page could not tell (readorder.ts bracketsAsRead).
+ */
+export function docBracketsAsRead(doc: PdfDoc): boolean {
+  const cached = bracketsByDoc.get(doc)
+  if (cached !== undefined) return cached
+  let found: boolean | null = null
+  const pages = Math.min(doc.countPages(), 100)
+  for (let i = 0; i < pages && found === null; i++) {
+    let page: mupdf.Page | null = null
+    let stext: mupdf.StructuredText | null = null
+    try {
+      page = doc.loadPage(i)
+      stext = page.toStructuredText('preserve-whitespace')
+      let line: Array<{ c: string; x: number }> = []
+      const settle = (): void => {
+        if (found !== null) return
+        const arabic = line.filter((g) => /\p{Script=Arabic}/u.test(g.c)).length
+        const latin = line.filter((g) => /\p{Script=Latin}/u.test(g.c)).length
+        const brackets = line.filter((g) => '()[]{}'.includes(g.c)).sort((a, b) => a.x - b.x)
+        if (arabic > latin && brackets.some((g) => '([{'.includes(g.c)) && brackets.some((g) => ')]}'.includes(g.c))) found = ')]}'.includes(brackets[0]!.c)
+      }
+      stext.walk({
+        beginLine() {
+          line = []
+        },
+        onChar(c: string, origin: mupdf.Point) {
+          if (c.length === 1) line.push({ c, x: origin[0] })
+        },
+        endLine() {
+          settle()
+        }
+      })
+    } catch {
+      /* a page that fails to read tells nothing */
+    } finally {
+      free(stext, page)
+    }
+  }
+  bracketsByDoc.set(doc, !!found)
+  return !!found
+}
+export function learntMarks(doc: PdfDoc): Map<string, Map<string, string>> {
+  const cached = learntByDoc.get(doc)
+  if (cached) return cached
+  const votes = new Map<string, Map<string, Map<string, number>>>()
+  const seen = new Map<string, Set<number>>()
+  const vote = (font: string, code: string, mark: string): void => {
+    const f = votes.get(font) ?? new Map<string, Map<string, number>>()
+    const v = f.get(code) ?? new Map<string, number>()
+    v.set(mark, (v.get(mark) ?? 0) + 1)
+    f.set(code, v)
+    votes.set(font, f)
+  }
+  const pages = Math.min(doc.countPages(), 300)
+  for (let i = 0; i < pages; i++) {
+    let page: mupdf.Page | null = null
+    // Unmapped zero-width glyphs drawn since the last letter, and the letter waiting for its cluster.
+    let pending: Array<{ s: string; x: number }> = []
+    let base: { font: string; s: string; x: number; advance: number; marks: Array<{ s: string; x: number }>; first: boolean } | null = null
+    const settle = (): void => {
+      if (!base) return
+      const want = [...base.s].filter((c) => MARK.test(c))
+      const on = base.marks.filter((m) => m.x >= base!.x - 2 && m.x <= base!.x + base!.advance + 2)
+      if (base.first && want.length && on.length === want.length) on.forEach((m, k) => vote(base!.font, m.s, want[k]!))
+      base = null
+    }
+    const device = new mupdf.Device({
+      fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
+        text.walk({
+          showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
+            if (unicode < 32 || unicode > 0x10ffff || (unicode >= 0xd800 && unicode <= 0xdfff) || wmode !== 0) return
+            try {
+              const s = String.fromCodePoint(unicode)
+              if (glyph < 0) {
+                if (base) base.s += s
+                return
+              }
+              settle()
+              const m = mupdf.Matrix.concat(trm, ctm)
+              const size = Math.hypot(m[0], m[1])
+              const advance = font.advanceGlyph(glyph, 0) * size
+              const name = font.getName()
+              if (advance < size * 0.01) {
+                if (s.trim() && !MARK.test(s)) pending.push({ s, x: m[4] })
+                return
+              }
+              const ids = seen.get(name) ?? new Set<number>()
+              seen.set(name, ids)
+              base = { font: name, s, x: m[4], advance, marks: pending, first: !ids.has(glyph) }
+              ids.add(glyph)
+              pending = []
+            } catch {
+              /* skipped */
+            }
+          }
+        })
+        settle()
+        pending = []
+        free(text, cs)
+      }
+    })
+    try {
+      page = doc.loadPage(i)
+      page.run(device, mupdf.Matrix.identity)
+    } catch {
+      /* a page that fails to draw teaches nothing */
+    } finally {
+      try {
+        device.close()
+      } catch {
+        /* closed */
+      }
+      free(device, page)
+    }
+  }
+  const out = new Map<string, Map<string, string>>()
+  for (const [font, f] of votes) {
+    const m = new Map<string, string>()
+    for (const [code, v] of f) m.set(code, [...v].sort((a, b) => b[1] - a[1])[0]![0])
+    out.set(font, m)
+  }
+  learntByDoc.set(doc, out)
+  return out
+}
+
+export function rebuildClustered(stream: Streamed[], pieces: Array<{ glyphs: Glyph[] }>, docMarks: () => Map<string, Map<string, string>> = () => new Map()): void {
+  if (!stream.length) return
+  const isMark = (c: string): boolean => MARK.test(c)
+  const zero = (g: Streamed): boolean => g.advance < g.size * 0.01 && g.s.trim() !== ''
+  const fonts = new Set<string>()
+  const byFont = new Map<string, Streamed[]>()
+  for (const g of stream) byFont.set(g.font, [...(byFont.get(g.font) ?? []), g])
+  for (const [font, list] of byFont) {
+    const rubbish = list.some((g) => zero(g) && ![...g.s].every(isMark))
+    const clustered = list.some((g) => !zero(g) && [...g.s].some(isMark))
+    if (list.some((g) => g.type3) || (rubbish && clustered)) fonts.add(font)
+  }
+  if (!fonts.size) return
+  // Rebuilt letters, per line, from every such font: the lines are put together once at the end (a
+  // line of two such fonts put together twice split its lam-alef).
+  const rebuilt: Array<{ p: { glyphs: Glyph[] }; glyphs: Glyph[]; x: number }> = []
+  const touched = new Set<{ glyphs: Glyph[] }>()
+  for (const font of fonts) {
+    const list = byFont.get(font)!.filter((g) => g.s.trim() !== '')
+    const bases = list.filter((g) => !zero(g))
+    // Each zero-width glyph's letter: the next letter drawn, when the mark lies over it (a mark is
+    // drawn just before its letter); else the one whose advance it is drawn within (the nearest middle).
+    const marksOf = new Map<Streamed, Streamed[]>()
+    const over = (b: Streamed, m: Streamed): boolean => Math.abs(b.y - m.y) <= b.size && m.x >= b.x - b.size * 0.15 && m.x <= b.x + b.advance + b.size * 0.15
+    list.forEach((m, i) => {
+      if (!zero(m)) return
+      let best: Streamed | null = null
+      const next = list.slice(i + 1).find((g) => !zero(g))
+      if (next && over(next, m)) best = next
+      else {
+        let distance = Infinity
+        for (const b of bases) {
+          if (!over(b, m)) continue
+          const d = Math.abs(b.x + b.advance / 2 - m.x)
+          if (d < distance) {
+            distance = d
+            best = b
+          }
+        }
+      }
+      if (best) marksOf.set(best, [...(marksOf.get(best) ?? []), m])
+    })
+    // What each unmapped mark glyph stands for: the marks of the letters it is drawn on, by votes.
+    const votes = new Map<string, Map<string, number>>()
+    for (const [b, ms] of marksOf) {
+      const want = [...b.s].filter(isMark)
+      const rubbish = ms.filter((m) => ![...m.s].every(isMark))
+      if (!want.length || rubbish.length !== want.length) continue
+      rubbish.forEach((m, i) => {
+        const v = votes.get(m.s) ?? new Map<string, number>()
+        v.set(want[i]!, (v.get(want[i]!) ?? 0) + 1)
+        votes.set(m.s, v)
+      })
+    }
+    const learnt = new Map<string, string>()
+    for (const [code, v] of votes) learnt.set(code, [...v].sort((a, b) => b[1] - a[1])[0]![0])
+    // The document's first uses decide; this page's votes only where they say nothing.
+    if ([...marksOf.values()].flat().some((m) => ![...m.s].every(isMark))) for (const [code, mark] of docMarks().get(font) ?? []) learnt.set(code, mark)
+    // The text's glyphs of this font: a style to copy, the line each rebuilt letter goes in.
+    const old = pieces.flatMap((p) => p.glyphs.filter((g) => g.font === font).map((g) => ({ g, p })))
+    if (!old.length) continue
+    for (const o of old) touched.add(o.p)
+    for (const b of bases) {
+      // The line: the piece whose glyphs of this font lie on this baseline, nearest.
+      let home: { g: Glyph; p: { glyphs: Glyph[] } } | null = null
+      let distance = Infinity
+      for (const o of old) {
+        if (Math.abs(o.g.origin[1] - b.y) > b.size * 0.5 && Math.abs((o.g.box[1] + o.g.box[3]) / 2 - (b.y - b.size * 0.3)) > b.size * 0.5) continue
+        const d = Math.max(0, o.g.box[0] - (b.x + b.advance), b.x - o.g.box[2]) + Math.abs(o.g.size - b.size)
+        if (d < distance) {
+          distance = d
+          home = o
+        }
+      }
+      if (!home || distance > b.size * 4) continue
+      const like = home.g
+      const top = b.y - (like.origin[1] - like.box[1]) * (b.size / (like.size || b.size))
+      const bottom = b.y + (like.box[3] - like.origin[1]) * (b.size / (like.size || b.size))
+      const glyph = (c: string, width: number): Glyph => ({ ...like, c, width, size: b.size, colour: b.colour, origin: [b.x, b.y], box: [b.x, top, b.x + width, bottom] })
+      const chars = [...b.s]
+      const letters = chars.filter((c) => !isMark(c))
+      const ownMarks = chars.filter(isMark)
+      if (!letters.length) continue
+      const out: Glyph[] = []
+      // As MuPDF gives a ligature: its further letters at zero width first, the glyph's width on the
+      // first letter (repairLigatureOrder turns them round).
+      for (const c of letters.slice(1).reverse()) out.push(glyph(c, 0))
+      out.push(glyph(letters[0]!, b.advance))
+      let k = 0
+      for (const m of marksOf.get(b) ?? []) {
+        const own = [...m.s].filter(isMark)
+        const marks = own.length === [...m.s].length ? own : learnt.has(m.s) ? [learnt.get(m.s)!] : ownMarks.slice(k, k + 1)
+        if (!own.length) k++
+        for (const c of marks) out.push({ ...glyph(c, 0), box: [m.x, top, m.x, bottom] })
+      }
+      rebuilt.push({ p: home.p, glyphs: out, x: b.x + b.advance / 2 })
+    }
+  }
+  // Spaces drawn in these fonts: kept from the text unless a rebuilt letter covers them (MuPDF made a
+  // lost letter a space at its place).
+  const letters = rebuilt.flatMap((r) => r.glyphs.filter((g) => g.width > 0))
+  const covered = (g: Glyph): boolean => letters.some((l) => Math.min(l.box[2], g.box[2]) - Math.max(l.box[0], g.box[0]) > Math.min(g.width, l.width) * 0.4 && Math.abs(l.origin[1] - g.origin[1]) < g.size * 0.5)
+  for (const p of touched) {
+    const rtl = rightToLeft(p.glyphs) || rebuilt.some((r) => r.p === p && r.glyphs.some((g) => /\p{Script=Arabic}|\p{Script=Hebrew}/u.test(g.c)))
+    const kept = p.glyphs.filter((g) => !fonts.has(g.font) || (g.c === ' ' && !covered(g)))
+    const clusters: Array<{ glyphs: Glyph[]; x: number }> = clustersOf(kept).map((k) => ({ glyphs: k, x: (Math.min(...k.map((g) => g.box[0])) + Math.max(...k.map((g) => g.box[2]))) / 2 }))
+    for (const r of rebuilt) if (r.p === p) clusters.push({ glyphs: r.glyphs, x: r.x })
+    clusters.sort((a, b) => (rtl ? b.x - a.x : a.x - b.x))
+    p.glyphs = clusters.flatMap((c) => c.glyphs)
+  }
 }
 
 const at = (g: Glyph, d: Drawn, dx = 0.3): boolean => g.font === d.font && Math.abs(g.origin[0] - d.x) < dx && Math.abs(g.origin[1] - d.y) < g.size * 0.5
@@ -251,7 +646,7 @@ export function restoreSwallowed(drawn: Drawn[], pieces: Array<{ glyphs: Glyph[]
   if (marks.length === 0) return
   const all = pieces.flatMap((p) => p.glyphs)
   for (const d of drawn) {
-    if (d.s.length !== 1 || d.s === ' ') continue
+    if (d.s.length !== 1 || d.s === ' ' || MARK.test(d.s)) continue
     const mark = marks.find((m) => at(m, d))
     if (!mark || all.some((g) => g.c === d.s && at(g, d, 1.5))) continue
     const piece = pieces.find((p) => p.glyphs.includes(mark))!
@@ -260,8 +655,28 @@ export function restoreSwallowed(drawn: Drawn[], pieces: Array<{ glyphs: Glyph[]
     const letter: Glyph = { ...mark, c: d.s, width: d.advance, origin: [d.x, d.y], box: [d.x, like.box[1], d.x + d.advance, like.box[3]] }
     piece.glyphs.splice(piece.glyphs.indexOf(mark), 0, letter)
     all.push(letter)
+    // MuPDF may have made the lost letter a space where it is drawn, as wide as it (a Type 3
+    // heading's "نادٍ" read "نا ٍ"): that space goes.
+    const space = piece.glyphs.find((g) => g.c === ' ' && Math.abs(g.origin[0] - d.x) < 0.5 && Math.abs(g.origin[1] - d.y) < g.size * 0.5 && Math.abs(g.width - d.advance) < Math.max(0.5, d.advance * 0.15))
+    if (space) {
+      piece.glyphs.splice(piece.glyphs.indexOf(space), 1)
+      all.splice(all.indexOf(space), 1)
+    }
   }
 }
+
+/** Whether a piece runs right to left (its letters' origins fall from one to the next). */
+function rightToLeft(glyphs: Glyph[]): boolean {
+  let rtl = 0
+  let ltr = 0
+  const letters = glyphs.filter((g) => g.width >= 0.01)
+  for (let i = 0; i + 1 < letters.length; i++) {
+    if (letters[i + 1]!.origin[0] < letters[i]!.origin[0]) rtl++
+    else ltr++
+  }
+  return rtl > ltr
+}
+
 
 /** Arabic letters that differ only by their dots share a shape (ج خ → ح, ذ → د, ش → س …). */
 const SKELETON: Record<string, string> = { ج: 'ح', خ: 'ح', ذ: 'د', ز: 'ر', ش: 'س', ض: 'ص', ظ: 'ط', غ: 'ع', ق: 'ف', ت: 'ب', ث: 'ب', ن: 'ب', ي: 'ب', ى: 'ب', ئ: 'ب', ة: 'ه', أ: 'ا', إ: 'ا', آ: 'ا' }
@@ -426,11 +841,14 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
         pieces.push({ glyphs: glyphs.filter((g) => !invisible(g)), horizontal })
       }
     })
-    const drawn = options.reading ? drawnGlyphs(page, pieces) : []
+    const type3 = !!options.reading && usesType3(doc, pageIndex)
+    const { drawn, stream } = options.reading ? drawnGlyphs(page, pieces, type3) : { drawn: [], stream: [] }
     if (options.reading) restoreSwallowed(drawn, pieces)
     // The page's lines are all read before clusters are seated: a cluster's glyph is in another line.
     if (options.reading) seatClusters(pieces)
     if (options.reading) restoreDrawn(drawn, pieces)
+    // After Chrome's repairs, which would take a rebuilt lam-alef's zero-width alef for a cluster's.
+    if (options.reading) rebuildClustered(stream, pieces, () => learntMarks(doc))
     for (const p of pieces) repairLigatureOrder(p.glyphs)
     if (options.reading) weighType3(page, pieces.flatMap((p) => p.glyphs))
     if (options.links) markLinks(pieces.flatMap((p) => p.glyphs), addressLinks(page))
@@ -439,9 +857,13 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
   }
   if (options.reading) {
     const across = joinPieces(pieces.filter((p) => p.horizontal).map((p) => p.glyphs))
-    for (const line of across.flatMap(splitAtGaps)) {
+    const lines = across.flatMap(splitAtGaps)
+    // How the page names its brackets, from its lines with a pair: a line with a lone « follows them.
+    const votes = lines.map((line) => bracketsAsRead(clustersOf(line)))
+    const pageAsRead = votes.includes(false) ? false : votes.includes(true) || docBracketsAsRead(doc)
+    for (const line of lines) {
       // Clusters are taken per MuPDF piece order inside the joined line, which keeps marks with their letters.
-      const ordered = readingOrder(clustersOf(line))
+      const ordered = readingOrder(clustersOf(line), pageAsRead)
       const built = lineOf(ordered.glyphs, true, ordered.rtl)
       if (built) out.push(ordered.tracking > 0 ? { ...built, runs: built.runs.map((r) => ({ ...r, tracking: ordered.tracking })) } : built)
     }

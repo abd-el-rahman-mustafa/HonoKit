@@ -27,6 +27,23 @@ export interface ArabicRules {
   marks: Set<number>
 }
 
+/**
+ * Mark positioning (GPOS mark to base): each mark glyph its own class (`classes[i]` is class i), and
+ * each base glyph's anchor for every class (font units; null: none), the mark's anchor at its origin.
+ */
+export interface MarkAnchors {
+  classes: number[]
+  bases: Map<number, Array<[number, number] | null>>
+}
+
+/** A pair's room changed (GPOS kern): glyphs in reading order, in font units. */
+export interface Kern {
+  first: number
+  second: number
+  value: number
+  rtl: boolean
+}
+
 export interface TrueTypeInput {
   family: string
   /** Index 0 is .notdef. */
@@ -42,6 +59,8 @@ export interface TrueTypeInput {
   arabic: boolean
   italicAngle: number
   arabicRules?: ArabicRules | null
+  markAnchors?: MarkAnchors | null
+  kerning?: Kern[]
 }
 
 /** Big-endian writer. */
@@ -379,13 +398,153 @@ function gsubTable(rules: ArabicRules): Uint8Array | null {
     .done()
 }
 
-/** GDEF glyph classes: marks (3), so ligatures skip them; everything else unclassed. */
-function gdefTable(marks: Set<number>): Uint8Array | null {
+/**
+ * GDEF glyph classes: marks (3), so ligatures skip them; with mark positioning, the letters it
+ * places marks on are bases (1). Everything else unclassed.
+ */
+function gdefTable(marks: Set<number>, bases: number[] = []): Uint8Array | null {
   if (!marks.size) return null
-  const sorted = [...marks].sort((a, b) => a - b)
+  const classes = new Map<number, number>()
+  for (const g of bases) classes.set(g, 1)
+  for (const g of marks) classes.set(g, 3)
+  const sorted = [...classes].sort((a, b) => a[0] - b[0])
   const classDef = new W().u16(2).u16(sorted.length)
-  for (const g of sorted) classDef.u16(g).u16(g).u16(3)
+  for (const [g, c] of sorted) classDef.u16(g).u16(g).u16(c)
   return new W().u32(0x00010000).u16(12).u16(0).u16(0).u16(0).raw(classDef.done()).done()
+}
+
+/** An anchor point, format 1. */
+function anchor(x: number, y: number): Uint8Array {
+  return new W().u16(1).i16(x).i16(y).done()
+}
+
+/** Mark to base, format 1: each mark its own class, anchored at its origin. */
+function markBaseLookup(a: MarkAnchors): Uint8Array | null {
+  const bases = [...a.bases.keys()].sort((x, y) => x - y)
+  if (!a.classes.length || !bases.length) return null
+  const marks = a.classes.map((g, c) => ({ g, c })).sort((x, y) => x.g - y.g)
+  const markArray = new W().u16(marks.length)
+  const origin = anchor(0, 0)
+  const off = 2 + marks.length * 4
+  for (const m of marks) markArray.u16(m.c).u16(off)
+  markArray.raw(origin)
+  // One shared anchor table per distinct point.
+  const baseArray = new W().u16(bases.length)
+  const points = new Map<string, number>()
+  const tables: Uint8Array[] = []
+  let at = 2 + bases.length * a.classes.length * 2
+  const offsets = bases.map((b) =>
+    a.bases.get(b)!.map((p) => {
+      if (!p) return 0
+      const k = `${p[0]},${p[1]}`
+      if (!points.has(k)) {
+        points.set(k, at)
+        const t = anchor(p[0], p[1])
+        tables.push(t)
+        at += t.length
+      }
+      return points.get(k)!
+    })
+  )
+  if (at > 0xffff) return null
+  for (const row of offsets) for (const o of row) baseArray.u16(o)
+  for (const t of tables) baseArray.raw(t)
+  const markCov = coverage(marks.map((m) => m.g))
+  const baseCov = coverage(bases)
+  const ma = markArray.done()
+  const ba = baseArray.done()
+  const head = 12
+  const sub = new W()
+    .u16(1)
+    .u16(head)
+    .u16(head + markCov.length)
+    .u16(a.classes.length)
+    .u16(head + markCov.length + baseCov.length)
+    .u16(head + markCov.length + baseCov.length + ma.length)
+    .raw(markCov)
+    .raw(baseCov)
+    .raw(ma)
+    .raw(ba)
+    .done()
+  return sub.length > 0xffff ? null : lookup(4, sub)
+}
+
+/**
+ * Pair adjustment, format 1, marks skipped: each pair's room changed by `value` (font units, less
+ * than nothing tightens). The change goes on the advance of the glyph on the left, the one whose
+ * advance spans the room between the two: the first in reading order left to right, the second
+ * right to left (Office and HarfBuzz both put a right-to-left glyph's advance on its left side).
+ */
+function pairLookup(pairs: Kern[], rtl: boolean): Uint8Array | null {
+  const list = pairs.filter((k) => k.rtl === rtl)
+  if (!list.length) return null
+  const byFirst = new Map<number, Kern[]>()
+  for (const k of list) byFirst.set(k.first, [...(byFirst.get(k.first) ?? []), k])
+  const firsts = [...byFirst.keys()].sort((x, y) => x - y)
+  const sets = firsts.map((f) => {
+    const rows = byFirst.get(f)!.sort((x, y) => x.second - y.second)
+    const w = new W().u16(rows.length)
+    for (const r of rows) w.u16(r.second).i16(r.value)
+    return w.done()
+  })
+  const head = 10 + firsts.length * 2
+  const w = new W().u16(1)
+  const cov = coverage(firsts)
+  let off = head + cov.length
+  w.u16(head).u16(rtl ? 0 : 4).u16(rtl ? 4 : 0).u16(firsts.length)
+  for (const s of sets) {
+    w.u16(off)
+    off += s.length
+  }
+  if (off > 0xffff) return null
+  w.raw(cov)
+  for (const s of sets) w.raw(s)
+  return lookup(2, w.done(), 8)
+}
+
+/** GPOS for scripts DFLT and arab: its features (sorted by tag), each with its lookups. */
+function gposTable(features: Array<{ tag: string; lookups: Uint8Array[] }>): Uint8Array | null {
+  const used = features.filter((f) => f.lookups.length).sort((x, y) => (x.tag < y.tag ? -1 : 1))
+  if (!used.length) return null
+  const langSys = new W().u16(0).u16(0xffff).u16(used.length)
+  for (let i = 0; i < used.length; i++) langSys.u16(i)
+  const ls = langSys.done()
+  const scriptTable = new W().u16(4).u16(0).raw(ls).done()
+  const scriptList = new W().u16(2).tag('DFLT').u16(2 + 2 * 6).tag('arab').u16(2 + 2 * 6 + scriptTable.length).raw(scriptTable).raw(scriptTable).done()
+  const all: Uint8Array[] = []
+  const featureTables = used.map((f) => {
+    const w = new W().u16(0).u16(f.lookups.length)
+    for (const l of f.lookups) {
+      w.u16(all.length)
+      all.push(l)
+    }
+    return w.done()
+  })
+  const fl = new W().u16(used.length)
+  let off = 2 + used.length * 6
+  for (const [i, f] of used.entries()) {
+    fl.tag(f.tag).u16(off)
+    off += featureTables[i]!.length
+  }
+  for (const t of featureTables) fl.raw(t)
+  const featureList = fl.done()
+  const ll = new W().u16(all.length)
+  let loff = 2 + all.length * 2
+  for (const l of all) {
+    ll.u16(loff)
+    loff += l.length
+  }
+  for (const l of all) ll.raw(l)
+  const lookupList = ll.done()
+  return new W()
+    .u32(0x00010000)
+    .u16(10)
+    .u16(10 + scriptList.length)
+    .u16(10 + scriptList.length + featureList.length)
+    .raw(scriptList)
+    .raw(featureList)
+    .raw(lookupList)
+    .done()
 }
 
 function os2Table(o: TrueTypeInput, avgWidth: number, winAscent: number, winDescent: number, first: number, last: number): Uint8Array {
@@ -532,7 +691,14 @@ export function writeTrueType(o: TrueTypeInput, cubic: boolean[]): Uint8Array {
   ])
   const gsub = o.arabicRules ? gsubTable(o.arabicRules) : null
   if (gsub) tables.set('GSUB', gsub)
-  const gdef = o.arabicRules ? gdefTable(o.arabicRules.marks) : null
+  const markLookup = o.arabicRules && o.markAnchors ? markBaseLookup(o.markAnchors) : null
+  const kerns = o.arabicRules ? [pairLookup(o.kerning ?? [], true), pairLookup(o.kerning ?? [], false)].filter((l): l is Uint8Array => !!l) : []
+  const gpos = gposTable([
+    { tag: 'kern', lookups: kerns },
+    { tag: 'mark', lookups: markLookup ? [markLookup] : [] }
+  ])
+  if (gpos) tables.set('GPOS', gpos)
+  const gdef = o.arabicRules ? gdefTable(o.arabicRules.marks, markLookup ? [...o.markAnchors!.bases.keys()] : []) : null
   if (gdef) tables.set('GDEF', gdef)
   // The sfnt: directory then tables, each on four bytes; head's checksum adjustment last.
   const tags = [...tables.keys()].sort()

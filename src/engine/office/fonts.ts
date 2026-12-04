@@ -239,9 +239,19 @@ export function fontsFor(r: Pick<StyleRun, 'family' | 'kind'> & Partial<Pick<Sty
 function lettersMissing(k: KeptFont, text: string): { latin: boolean; arabic: boolean } {
   const out = { latin: false, arabic: false }
   const rtl = ARABIC.test(text)
+  // A letter the font has only inside ligatures counts where the run has it inside one of them.
+  const plain = [...text].filter((c) => !/\p{M}/u.test(c))
+  const inside = (c: string, i: number): boolean =>
+    (k.inLigatures?.get(c.codePointAt(0)!) ?? []).some((l) => {
+      const letters = [...l]
+      const j = letters.indexOf(c)
+      return j >= 0 && i - j >= 0 && plain.slice(i - j, i - j + letters.length).join('') === l
+    })
+  let i = -1
   for (const c of text) {
     const cp = c.codePointAt(0)!
-    if (k.letters.has(cp) || /\s/.test(c) || FORMAT_CHAR.test(c)) continue
+    if (!/\p{M}/u.test(c)) i++
+    if (k.letters.has(cp) || /\s/.test(c) || FORMAT_CHAR.test(c) || inside(c, i)) continue
     if (ARABIC.test(c)) out.arabic = true
     else {
       out.latin = true

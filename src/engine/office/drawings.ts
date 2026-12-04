@@ -337,9 +337,41 @@ export function pageDrawings(doc: PdfDoc, pageIndex: number): PageDrawings {
     if (!empty(shown)) out.others.push({ call: n, needs: c.mask, kind, box: shown, ...(pixels ? { pixels } : {}) })
   }
 
+  // Paths filled one after another just before a glyph given only to be ignored: a Type 3 glyph
+  // MuPDF draws itself (LibreOffice's Cairo, decisions §137). Its letter is written as text, so the
+  // paths of it are not a drawing (the letters came out twice, the picture under the text).
+  let glyphRun: Array<{ call: number; box: Box }> = []
+  const glyphPaths = new Set<number>()
   const device = new mupdf.Device({
     fillPath(path, evenOdd, ctm, cs, colour, alpha) {
+      if (tiles === 0 && masks.length === 0) {
+        if (glyphRun.length && glyphRun[glyphRun.length - 1]!.call !== call - 1) glyphRun = []
+        try {
+          glyphRun.push({ call, box: path.getBounds(HAIR, ctm) as Box })
+        } catch {
+          glyphRun = []
+        }
+      } else glyphRun = []
       add(path, ctm, { colour: rgbOf(cs, colour), alpha }, null, evenOdd, null)
+    },
+    ignoreText(text, ctm) {
+      const run = glyphRun
+      glyphRun = []
+      if (!run.length || run[run.length - 1]!.call !== call - 1) return
+      text.walk({
+        showGlyph(font, trm, glyph, unicode) {
+          if (glyph < 0 || unicode <= 32) return
+          const m = mupdf.Matrix.concat(trm, ctm)
+          const size = Math.hypot(m[0], m[1])
+          const advance = font.advanceGlyph(glyph, 0) * size
+          for (const r of run) {
+            // Its own: about one glyph big, around where it is drawn (a mark's sit beside its origin).
+            const small = r.box[2] - r.box[0] <= advance + size * 1.5 && r.box[3] - r.box[1] <= size * 2.5
+            const near = r.box[2] >= m[4] - size && r.box[0] <= m[4] + advance + size && r.box[3] >= m[5] - size * 1.5 && r.box[1] <= m[5] + size
+            if (small && near) glyphPaths.add(r.call)
+          }
+        }
+      })
     },
     strokePath(path, st, ctm, cs, colour, alpha) {
       // The line's width as drawn: the stroke state's width scaled by the matrix.
@@ -434,7 +466,7 @@ export function pageDrawings(doc: PdfDoc, pageIndex: number): PageDrawings {
   // The paper: a white rectangle under (nearly) the whole page.
   const area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])
   out.drawings = out.drawings.filter(
-    (d) => !(d.kind === 'rect' && !d.stroke && d.fill && d.fill.colour.every((v) => v > 0.985) && (d.box[2] - d.box[0]) * (d.box[3] - d.box[1]) > area * 0.9)
+    (d) => !glyphPaths.has(d.call) && !(d.kind === 'rect' && !d.stroke && d.fill && d.fill.colour.every((v) => v > 0.985) && (d.box[2] - d.box[0]) * (d.box[3] - d.box[1]) > area * 0.9)
   )
   return out
 }

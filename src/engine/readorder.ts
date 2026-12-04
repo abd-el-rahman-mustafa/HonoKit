@@ -96,10 +96,23 @@ export interface Ordered<G> {
 }
 
 /**
+ * Whether a right-to-left line's brackets are named as read (its left bracket of a pair a closing
+ * one: Chrome, LibreOffice), as drawn (false), or it cannot tell (no pair, or a left-to-right line).
+ */
+export function bracketsAsRead(clusters: Placed[][]): boolean | null {
+  const visual = clusters.map((k, i) => ({ k, i, x: centre(k) })).sort((a, b) => a.x - b.x || a.i - b.i).map((e) => e.k)
+  const kinds = visual.map((k) => kindOf(k[0]!.c))
+  if (kinds.filter((k) => k === 'R').length <= kinds.filter((k) => k === 'L').length) return null
+  const brackets = visual.filter((k) => OPENING.includes(k[0]!.c) || CLOSING.includes(k[0]!.c))
+  if (!brackets.some((k) => OPENING.includes(k[0]!.c)) || !brackets.some((k) => CLOSING.includes(k[0]!.c))) return null
+  return CLOSING.includes(brackets[0]![0]!.c)
+}
+
+/**
  * The line in reading order. `glyphs` are copied where a character changes (a mirrored bracket,
  * a symbol bullet), so the caller's objects stay as they were.
  */
-export function readingOrder<G extends Placed>(clusters: G[][]): Ordered<G> {
+export function readingOrder<G extends Placed>(clusters: G[][], pageAsRead?: boolean): Ordered<G> {
   // Left to right as drawn.
   let visual = clusters.map((k, i) => ({ k, i, x: centre(k) })).sort((a, b) => a.x - b.x || a.i - b.i).map((e) => e.k)
 
@@ -193,7 +206,9 @@ export function readingOrder<G extends Placed>(clusters: G[][]): Ordered<G> {
    */
   const mirror = (drawn: Array<G[]>): void => {
     const brackets = drawn.filter((k) => OPENING.includes(k[0]!.c) || CLOSING.includes(k[0]!.c))
-    const asRead = brackets.some((k) => OPENING.includes(k[0]!.c)) && CLOSING.includes(brackets[0]?.[0]!.c ?? '')
+    // A line without a pair (a lone «) follows the page's lines that have one (bracketsAsRead).
+    const pair = brackets.some((k) => OPENING.includes(k[0]!.c)) && brackets.some((k) => CLOSING.includes(k[0]!.c))
+    const asRead = pair ? CLOSING.includes(brackets[0]![0]!.c) : !!pageAsRead
     if (!asRead) for (const k of drawn) mirrored.add(k)
   }
   if (rtl) {
@@ -301,19 +316,25 @@ export function resolveKinds(chars: string[]): Kind[] {
  * A line MuPDF read as one across a wide gap — a label and its value, the cells of a table row
  * ("Hosting · الاستضافة" and its decision) — cut into its pieces, by the rule `lineOf` uses to
  * call a line tabular: a gap far wider than a word space. Glyphs keep MuPDF's order in each piece.
+ * Also a gap of more than half an em where the baseline steps: two things side by side, not one line
+ * (a card's number in its badge beside the name, read "1 سارة", and the name ran into the badge).
  */
-export function splitAtGaps<G extends Placed>(glyphs: G[]): G[][] {
+export function splitAtGaps<G extends Placed & { origin?: [number, number] }>(glyphs: G[]): G[][] {
   const printed = glyphs.filter((g) => g.c.trim() !== '').sort((a, b) => a.box[0] - b.box[0])
   if (printed.length < 2) return [glyphs]
   const size = printed.map((g) => g.size).sort((a, b) => a - b)[Math.floor(printed.length / 2)]!
-  const gaps: Array<{ at: number; gap: number }> = []
+  const gaps: Array<{ at: number; gap: number; step: boolean }> = []
   for (let i = 1; i < printed.length; i++) {
-    const gap = printed[i]!.box[0] - Math.max(...printed.slice(0, i).map((g) => g.box[2]))
-    if (gap > size * 0.15) gaps.push({ at: printed[i]!.box[0] - gap / 2, gap })
+    const before = printed.slice(0, i).reduce((a, g) => (g.box[2] > a.box[2] ? g : a))
+    const gap = printed[i]!.box[0] - before.box[2]
+    const a = before.origin
+    const b = printed[i]!.origin
+    const step = !!a && !!b && Math.abs(a[1] - b[1]) > Math.min(before.size, printed[i]!.size) * 0.08
+    if (gap > size * 0.15) gaps.push({ at: printed[i]!.box[0] - gap / 2, gap, step })
   }
   const sorted = gaps.map((g) => g.gap).sort((a, b) => a - b)
   const typical = sorted.length > 1 ? sorted[Math.floor((sorted.length - 1) / 2)]! : 0
-  const cuts = gaps.filter((g) => g.gap > size * 1.6 && (sorted.length < 2 || g.gap > typical * 2.5)).map((g) => g.at)
+  const cuts = gaps.filter((g) => (g.gap > size * 1.6 && (sorted.length < 2 || g.gap > typical * 2.5)) || (g.step && g.gap > size * 0.5)).map((g) => g.at)
   if (cuts.length === 0) return [glyphs]
   const pieces: G[][] = cuts.map(() => []).concat([[]])
   for (const g of glyphs) {

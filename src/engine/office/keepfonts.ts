@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
 import fontkit from '@pdf-lib/fontkit'
 import { free, mupdf, type PdfDoc } from '../mupdf'
+import { docBracketsAsRead, learntMarks } from '../paragraphs'
 import { cffInfo, readTables, sfnt, W } from '../webfont'
 import { westernDrawnFonts, type WesternDigits } from './digitshapes'
-import { writeTrueType, type ArabicRules, type OutlineGlyph, type PathCommand } from './truetype'
+import { writeTrueType, type ArabicRules, type Kern, type MarkAnchors, type OutlineGlyph, type PathCommand } from './truetype'
+import { type3Outlines } from './type3'
 
 /**
  * "Keep original fonts" (docs/decisions.md §135): the PDF's own fonts, embedded in the Word and
@@ -38,6 +40,11 @@ export interface KeptFont {
   slanted: boolean
   /** Letters it has (Unicode). */
   letters: Set<number>
+  /**
+   * Letters it draws only inside ligatures (alef maksura only in "لى"), each with those ligatures'
+   * letters: not in `letters`, a run may still take the font when each of them is inside one.
+   */
+  inLigatures?: Map<number, string[]>
 }
 
 interface Source {
@@ -51,6 +58,8 @@ interface Source {
   /** A CFF's accented glyphs built from two others (seacOf), and its glyphs by name, read when first needed. */
   seac?: Map<number, Seac>
   names?: Map<string, number>
+  /** A Type 3 font, its glyphs read from their content streams (type3.ts); its glyph ids are its codes. */
+  type3?: boolean
 }
 
 /** An accented glyph a CFF builds from two others: the accent's offset, and the base's and accent's StandardEncoding codes. */
@@ -300,10 +309,40 @@ function bytesOf(stream: mupdf.PDFObject): Uint8Array {
   }
 }
 
-/** One font object's file, ready for fontkit; null for fonts that cannot be kept (Type 1, Type 3, no file). */
-function sourceOf(font: mupdf.PDFObject, R: (o: mupdf.PDFObject) => mupdf.PDFObject, take: Take): Source | null {
+/**
+ * A Type 3 font as a source (decisions §137): its glyphs' outlines (type3.ts) behind the few calls
+ * the rebuilding makes of a fontkit font. MuPDF names it by its /Name; the height of its letters
+ * comes from its descriptor, else its box.
+ */
+function type3Source(font: mupdf.PDFObject, objectNumber: number, R: (o: mupdf.PDFObject) => mupdf.PDFObject, take: Take): Source | null {
+  const own = take(font.get('Name'))
+  const name = (own.isName() ? own.asName() : `Type3 (${objectNumber} 0 R)`).slice(0, NAME_LENGTH)
+  const read = type3Outlines(font, R, take, (o) => new TextDecoder('latin1').decode(bytesOf(o)))
+  if (!read || read.glyphs.size === 0) return null
+  const fd = R(take(font.get('FontDescriptor')))
+  const box = R(take(font.get('FontBBox')))
+  const fm = R(take(font.get('FontMatrix')))
+  const scale = fm.isArray() && fm.length === 6 ? take(fm.get(3)).asNumber() * 1000 : 1
+  const fromBox = (i: number, d: number): number => (box.isArray() && box.length === 4 ? take(box.get(i)).asNumber() * scale : d)
+  const metric = (k: string, d: number): number => {
+    if (!fd.isDictionary()) return d
+    const v = take(fd.get(k))
+    return v.isNumber() && v.asNumber() !== 0 ? v.asNumber() : d
+  }
+  const glyphs = read.glyphs
+  const font3 = {
+    numGlyphs: Math.max(...glyphs.keys()) + 1,
+    unitsPerEm: 1000,
+    getGlyph: (gid: number) => ({ path: { commands: glyphs.get(gid) ?? [] }, name: read.names.get(gid) })
+  } as unknown as ReturnType<typeof fontkit.create>
+  return { name, data: new Uint8Array(0), cff: true, ascent: metric('Ascent', fromBox(3, 800)), descent: metric('Descent', fromBox(1, -200)), fsType: 0, font: font3, type3: true }
+}
+
+/** One font object's file, ready for fontkit; null for fonts that cannot be kept (Type 1, no file). */
+function sourceOf(font: mupdf.PDFObject, R: (o: mupdf.PDFObject) => mupdf.PDFObject, take: Take, objectNumber = 0): Source | null {
   if (!font.isDictionary()) return null
   const subtype = take(font.get('Subtype'))
+  if (subtype.isName() && subtype.asName() === 'Type3') return type3Source(font, objectNumber, R, take)
   const type0 = subtype.isName() && subtype.asName() === 'Type0'
   const desc = type0 ? R(take(R(take(font.get('DescendantFonts'))).get(0))) : font
   if (!desc.isDictionary()) return null
@@ -386,7 +425,7 @@ export function sourcesOf(doc: PdfDoc, pageIndex: number, cache: Map<number, Sou
       }
       let source: Source | null = null
       try {
-        source = sourceOf(R(value), R, take)
+        source = sourceOf(R(value), R, take, num)
       } catch {
         source = null
       }
@@ -469,6 +508,97 @@ function glyphCommands(source: Source, gid: number): PathCommand[] {
   return [...commandsOf(font, base), ...commandsOf(font, accent).map((c) => ({ command: c.command, args: c.args.map((v, i) => v + (i % 2 === 0 ? adx : ady)) }))]
 }
 
+const MIRRORED: Record<string, string> = { '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<', '«': '»', '»': '«', '‹': '›', '›': '‹' }
+
+/**
+ * Brackets by the shape drawn. Office mirrors a bracket in right-to-left text: "(" is drawn with the
+ * font's ")". A file that names each bracket as read (LibreOffice: the glyph shaped ")" at the right
+ * of "(البطاقات)" is "(") would then get the other glyph, and the brackets came out ")البطاقات(".
+ * Per page and font: when an Arabic line has a pair whose left one is named as a closing bracket,
+ * that font's brackets on the page's Arabic lines are named by their mirror; a font with no pair on
+ * the page follows the file (`fileAsRead`, paragraphs.ts docBracketsAsRead), as its text does.
+ */
+export function shapeBrackets(shown: Shown[], fileAsRead = false): void {
+  const lines: Shown[][] = []
+  for (const g of [...shown].sort((a, b) => a.y - b.y)) {
+    const line = lines.find((l) => Math.abs(l[0]!.y - g.y) < g.size * 0.25)
+    if (line) line.push(g)
+    else lines.push([g])
+  }
+  const arabic = lines.filter((l) => l.filter((g) => /\p{Script=Arabic}/u.test(g.s)).length > l.filter((g) => /\p{Script=Latin}/u.test(g.s)).length)
+  const asRead = new Map<string, boolean>()
+  for (const line of arabic) {
+    const fonts = new Set(line.map((g) => g.source.name))
+    for (const font of fonts) {
+      const brackets = line.filter((g) => g.source.name === font && '()[]{}'.includes(g.s) && g.s.length === 1).sort((a, b) => a.x - b.x)
+      if (brackets.some((g) => '([{'.includes(g.s)) && brackets.some((g) => ')]}'.includes(g.s))) asRead.set(font, asRead.get(font) || ')]}'.includes(brackets[0]!.s))
+    }
+  }
+  for (const line of arabic) for (const g of line) if ((asRead.get(g.source.name) ?? fileAsRead) && MIRRORED[g.s]) g.s = MIRRORED[g.s]!
+}
+
+/**
+ * Where marks sit on their letters. A file that draws each mark as a glyph of its own moves it into
+ * place itself (LibreOffice, from the font's mark positioning, which a subset leaves out): Office,
+ * given the mark at no advance, drew it at its letter's edge ("أنتِ" had its kasra beside the ta). Each
+ * mark drawn on its own is tied to the letter it lies over, the next drawn (a mark comes just before
+ * its letter) or else the one before; its origin's offset from that letter's, in ems (y up), is kept
+ * per letter glyph and mark: `${glyphKey}>${mark code}`.
+ */
+export function seeMarks(shown: Shown[], anchors: Map<string, Map<string, Array<[number, number]>>>): void {
+  const isMark = (g: Shown): boolean => g.width < 0.01 * g.size && [...g.s].length === 1 && joiningOf(g.s.codePointAt(0)!) === 'T'
+  const over = (m: Shown, b: Shown | undefined): boolean => !!b && !isMark(b) && b.width > 0 && b.source.name === m.source.name && Math.abs(b.y - m.y) < b.size && m.x >= b.x - b.size * 0.2 && m.x <= b.x + b.width + b.size * 0.2
+  for (let i = 0; i < shown.length; i++) {
+    const m = shown[i]!
+    if (!isMark(m)) continue
+    let next: Shown | undefined
+    for (let j = i + 1; j < shown.length && !next; j++) if (!isMark(shown[j]!)) next = shown[j]
+    let prev: Shown | undefined
+    for (let j = i - 1; j >= 0 && !prev; j--) if (!isMark(shown[j]!)) prev = shown[j]
+    const base = over(m, next) ? next! : over(m, prev) ? prev! : null
+    if (!base || Math.abs(base.size - m.size) > base.size * 0.01) continue
+    const font = anchors.get(m.source.name) ?? new Map<string, Array<[number, number]>>()
+    anchors.set(m.source.name, font)
+    const key = `${glyphKey(base)}>${m.s.codePointAt(0)}`
+    font.set(key, [...(font.get(key) ?? []), [(m.x - base.x) / base.size, (base.y - m.y) / base.size]])
+  }
+}
+
+/**
+ * Arabic letters of one word drawn closer than their advances: the font's kerning, which a subset
+ * leaves out (Cairo's "في": the fa over the ya's tail by 0.22 em; without it every heading came out
+ * wider). Neighbours on a line, one font and size, no space between, the right one first (reading
+ * order): `${glyphKey}>${glyphKey}` → how much closer, in ems (less than nothing).
+ */
+export function seeKerns(shown: Shown[], kerns: Map<string, Map<string, number[]>>): void {
+  const lines: Shown[][] = []
+  for (const g of [...shown].sort((a, b) => a.y - b.y)) {
+    const line = lines.find((l) => Math.abs(l[0]!.y - g.y) < g.size * 0.05)
+    if (line) line.push(g)
+    else lines.push([g])
+  }
+  const arabicLetter = (g: Shown): boolean => {
+    const t = joiningOf(g.s.codePointAt(0) ?? 0)
+    return t !== null && t !== 'T'
+  }
+  for (const line of lines) {
+    const spaces = line.filter((g) => g.s === ' ')
+    const letters = line.filter((g) => g.width > 0.01 * g.size && g.s.trim() !== '').sort((a, b) => a.x - b.x)
+    for (let i = 0; i + 1 < letters.length; i++) {
+      const a = letters[i]!
+      const b = letters[i + 1]!
+      if (a.source.name !== b.source.name || Math.abs(a.size - b.size) > a.size * 0.01 || !arabicLetter(a) || !arabicLetter(b)) continue
+      if (spaces.some((s) => s.x >= a.x + a.width - 0.01 && s.x < b.x)) continue
+      const room = (b.x - (a.x + a.width)) / a.size
+      if (room >= -0.01 || room < -0.5) continue
+      const font = kerns.get(a.source.name) ?? new Map<string, number[]>()
+      kerns.set(a.source.name, font)
+      const key = `${glyphKey(b)}>${glyphKey(a)}`
+      font.set(key, [...(font.get(key) ?? []), room])
+    }
+  }
+}
+
 /**
  * The room the page leaves for each space it draws, as a share of the size: from the letter before
  * to the letter after, word spacing included. A newspaper's headline font has a space of 0.1 em and
@@ -506,8 +636,9 @@ function measureSpaces(shown: Shown[], gaps: Map<string, number[]>): void {
 export function shownGlyphs(doc: PdfDoc, pageIndex: number, sources: Map<string, Source[]>, spaces: Map<string, number>): Shown[] {
   const raw: Array<{ key: number; name: string; gid: number; s: string; form?: Form; x: number; y: number; em: number; size: number }> = []
   let page: mupdf.PDFPage | null = null
-  const device = new mupdf.Device({
-    fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
+  // A Type 3 glyph that takes the text's colour (d0, as LibreOffice writes them) MuPDF draws itself: its
+  // paths, then the glyph as text to be ignored. That text counts here, for a Type 3 font only.
+  const walk = (text: mupdf.Text, ctm: mupdf.Matrix, type3Only: boolean): void =>
       text.walk({
         showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
           // Nothing may throw back into MuPDF while it draws: an exception skips its clean-up and
@@ -518,16 +649,23 @@ export function shownGlyphs(doc: PdfDoc, pageIndex: number, sources: Map<string,
             // A presentation form's mark (U+FE70–FE7F) is space or tatweel + mark in NFKC: the mark alone.
             const s = unicode > 0 && unicode <= 0x10ffff && (unicode < 0xd800 || unicode > 0xdfff) ? String.fromCodePoint(unicode).normalize('NFKC').replace(MARK_FORM, '') : ''
             if (glyph < 0) {
-              // A ligature's further letters (MuPDF gives them no glyph).
+              // A ligature's further letters (MuPDF gives them no glyph). Not marks after a letter: a
+              // glyph used first for "يً" is "يً" wherever it is used (LibreOffice), and its mark is a
+              // glyph drawn on its own; the letter's forms were never counted (decisions §137).
               const last = raw[raw.length - 1]
-              if (last && s) last.s += s
+              if (last && s && !(/^\p{M}+$/u.test(s) && /^\p{L}/u.test(last.s))) last.s += s
               return
             }
             const name = font.getName()
             if (!sources.has(name)) return
+            if (type3Only && !sources.get(name)!.some((x) => x.type3)) return
             if (!spaces.has(name)) {
-              const space = font.encodeCharacter(0x20)
-              spaces.set(name, space > 0 ? font.advanceGlyph(space, 0) : 0)
+              // The glyph the font's own map gives a space; not trusted where codes are not Unicode
+              // (a Type 3 font's code 32, or LibreOffice's subsets: a letter 0.95 and 1.25 em wide,
+              // and every word gap came out an em wide; decisions §137).
+              const space = sources.get(name)!.every((x) => x.type3) ? 0 : font.encodeCharacter(0x20)
+              const width = space > 0 ? font.advanceGlyph(space, 0) : 0
+              spaces.set(name, width <= 0.6 ? width : 0)
             }
             const size = Math.hypot(m[0], m[1])
             raw.push({ key: Number(font.pointer), name, gid: glyph, s, form: presentationForm(unicode), x: m[4], y: m[5], em: font.advanceGlyph(glyph, 0), size })
@@ -536,7 +674,14 @@ export function shownGlyphs(doc: PdfDoc, pageIndex: number, sources: Map<string,
           }
         }
       })
+  const device = new mupdf.Device({
+    fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace) {
+      walk(text, ctm, false)
       free(text, cs)
+    },
+    ignoreText(text: mupdf.Text, ctm: mupdf.Matrix) {
+      walk(text, ctm, true)
+      free(text)
     }
   })
   try {
@@ -551,6 +696,18 @@ export function shownGlyphs(doc: PdfDoc, pageIndex: number, sources: Map<string,
       /* closed */
     }
     free(device, page)
+  }
+  // A mark drawn on its own that the file maps to no mark (LibreOffice's shadda read "9"): the mark it
+  // stands for where it is first drawn (paragraphs.ts learntMarks); else it is no letter at all.
+  if (raw.some((r) => r.em < 0.01 && r.s.trim() !== '' && !/^\p{M}+$/u.test(r.s))) {
+    const learnt = learntMarks(doc)
+    for (let i = raw.length - 1; i >= 0; i--) {
+      const r = raw[i]!
+      if (r.em >= 0.01 || r.s.trim() === '' || /^\p{M}+$/u.test(r.s)) continue
+      const mark = learnt.get(r.name)?.get(r.s)
+      if (mark) r.s = mark
+      else raw.splice(i, 1)
+    }
   }
   // Which font object each MuPDF font is: by name, and among objects of one name, the one whose
   // file has outlines for the glyphs drawn (subsets of one font with different letters).
@@ -848,6 +1005,10 @@ interface Seen {
   spaces: Map<string, number>
   /** The room the page leaves for each drawn space, per font (measureSpaces). */
   gaps: Map<string, number[]>
+  /** Where each mark sits on the letter it is drawn on, per font (seeMarks). */
+  anchors: Map<string, Map<string, Array<[number, number]>>>
+  /** How much closer than their advances two letters of a word are drawn, per font (seeKerns). */
+  kerns: Map<string, Map<string, number[]>>
   /** Fonts that draw Arabic-Indic digit codes as Western digits (digitshapes.ts), read when first needed. */
   western: () => WesternDigits
 }
@@ -865,6 +1026,8 @@ export function keepFonts(doc: PdfDoc, pages: number[], notes?: string[]): Map<s
     arabic: new Map(),
     spaces: new Map(),
     gaps: new Map(),
+    anchors: new Map(),
+    kerns: new Map(),
     western: () => {
       if (!western) {
         try {
@@ -887,6 +1050,7 @@ export function keepFonts(doc: PdfDoc, pages: number[], notes?: string[]): Map<s
     }
     if (!sources.size) continue
     const shown = shownGlyphs(doc, index, sources, seen.spaces)
+    shapeBrackets(shown, docBracketsAsRead(doc))
     for (const g of shown) {
       const key = glyphKey(g)
       if (!seen.glyphs.has(key)) seen.glyphs.set(key, { source: g.source, gid: g.gid, em: g.em })
@@ -901,13 +1065,19 @@ export function keepFonts(doc: PdfDoc, pages: number[], notes?: string[]): Map<s
     }
     seeArabic(shown, seen.arabic)
     measureSpaces(shown, seen.gaps)
+    seeMarks(shown, seen.anchors)
+    seeKerns(shown, seen.kerns)
   }
   const out = new Map<string, KeptFont>()
   for (const [name, sources] of sourcesByName) {
     // Licence: restricted (2), preview & print (4) and bitmap-only (0x200) fonts are not kept; nor a
     // font that may not be subset (0x100), unless the PDF's font is a subset already ("ABCDEF+").
-    const fsType = sources.reduce((f, s) => f | s.fsType, 0)
-    if (fsType & 0x0206 || (fsType & 0x0100 && !/^[A-Z]{6}\+/.test(name))) {
+    // A Type 3 font carries no licence: the same family's embedded file, when there is one, gives it.
+    // It is a subset by nature (only the glyphs the file uses).
+    const type3 = sources.every((x) => x.type3)
+    const family = type3 ? [...cache.values()].filter((c): c is Source => !!c && !c.type3 && plainName(c.name) === plainName(name)) : []
+    const fsType = [...sources, ...family].reduce((f, s) => f | s.fsType, 0)
+    if (fsType & 0x0206 || (fsType & 0x0100 && !type3 && !/^[A-Z]{6}\+/.test(name))) {
       notes?.push(`${name}: licence (fsType ${fsType}) does not allow embedding`)
       continue
     }
@@ -919,6 +1089,51 @@ export function keepFonts(doc: PdfDoc, pages: number[], notes?: string[]): Map<s
     }
   }
   return out
+}
+
+/**
+ * The font's mark positioning (GPOS mark to base) from where the page draws its marks (seeMarks):
+ * each mark its own class, each letter's anchor for it where the page drew the two together (the
+ * middle offset), else the mark's ink centred over the letter's at the mark's usual height. Null
+ * when the page never draws a mark on its own (the font's marks stay as drawn: their own outlines).
+ */
+function anchorsOf(measured: Map<string, Array<[number, number]>> | undefined, rules: ArabicRules, cmap: Map<number, number>, index: Map<string, number>, outlines: OutlineGlyph[], upem: number): MarkAnchors | null {
+  if (!measured || !measured.size) return null
+  const median = (v: number[]): number => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]!
+  const byPair = new Map<string, Array<[number, number]>>()
+  const heights = new Map<number, number[]>()
+  for (const [key, list] of measured) {
+    const cut = key.lastIndexOf('>')
+    const base = index.get(key.slice(0, cut))
+    const cp = Number(key.slice(cut + 1))
+    const mark = cmap.get(cp)
+    if (base === undefined || mark === undefined || !rules.marks.has(mark)) continue
+    const pair = `${base}>${mark}`
+    byPair.set(pair, [...(byPair.get(pair) ?? []), ...list])
+    heights.set(mark, [...(heights.get(mark) ?? []), ...list.map((o) => o[1])])
+  }
+  const classes = [...heights.keys()].sort((a, b) => a - b)
+  if (!classes.length) return null
+  const inkOf = (g: number): [number, number] | null => {
+    const xs = outlines[g]!.commands.flatMap((c) => c.args.filter((_, i) => i % 2 === 0))
+    return xs.length ? [Math.min(...xs), Math.max(...xs)] : null
+  }
+  const bases = new Map<number, Array<[number, number] | null>>()
+  for (let g = 1; g < outlines.length; g++) {
+    if (rules.marks.has(g) || !outlines[g]!.commands.length || outlines[g]!.advance <= 0) continue
+    const ink = inkOf(g)!
+    bases.set(
+      g,
+      classes.map((mark) => {
+        const seenHere = byPair.get(`${g}>${mark}`)
+        if (seenHere) return [Math.round(median(seenHere.map((o) => o[0])) * upem), Math.round(median(seenHere.map((o) => o[1])) * upem)]
+        const markInk = inkOf(mark)
+        if (!markInk) return null
+        return [Math.round((ink[0] + ink[1]) / 2 - (markInk[0] + markInk[1]) / 2), Math.round(median(heights.get(mark)!) * upem)]
+      })
+    )
+  }
+  return { classes, bases }
 }
 
 /** One font rebuilt for Office; null when it has nothing Office may draw with it. */
@@ -937,6 +1152,8 @@ function keptFont(name: string, sources: Source[], fsType: number, seen: Seen, n
   }
   // Glyphs made here: copies of another glyph, and pairs drawn as one.
   const copies = new Map<string, string>()
+  // Letters drawn only inside ligatures, and those ligatures' letters.
+  const inLigatures = new Map<number, string[]>()
   const composites = new Map<string, { first: string; second: string; dx: number }>()
   const cmap = new Map<number, number>()
   for (const [cp, m] of seen.letters.get(name) ?? []) {
@@ -1026,12 +1243,24 @@ function keptFont(name: string, sources: Source[], fsType: number, seen: Seen, n
           cmap.set(cp, g)
           notes?.push(`${name}: alef ${cp} only in a ligature, given a copy of the plain alef's glyph`)
         }
+      // Any other letter the page draws only inside ligatures ("على" in Cairo has its "لى", never an
+      // alef maksura alone): an empty glyph of its own, so the ligature can be reached; the runs that
+      // take the font have it only inside them (fonts.ts lettersMissing), so it is never drawn alone.
+      // Before, the font lacked it and every run with "على" took the stand-in (decisions §137).
+      for (const cp of cps)
+        if (!base.has(cp) && !ALEFS.has(cp) && joiningOf(cp) !== null && joiningOf(cp) !== 'T') {
+          const g = glyphOf(`only:${cp}`)
+          base.set(cp, g)
+          cmap.set(cp, g)
+          inLigatures.set(cp, [])
+        }
       const best = majority(m)
       if (!best) continue
       if (!cps.every((cp) => base.has(cp))) {
         unreachable += best.total
         continue
       }
+      for (const cp of cps) if (inLigatures.has(cp) && !inLigatures.get(cp)!.includes(letters)) inLigatures.get(cp)!.push(letters)
       const types = cps.map((cp) => joiningOf(cp)!)
       const outerPrev = form === 'fina' || form === 'medi'
       const outerNext = form === 'init' || form === 'medi'
@@ -1147,6 +1376,17 @@ function keptFont(name: string, sources: Source[], fsType: number, seen: Seen, n
     cubic.push(g.cubic)
   }
   outlines[spaceGlyph]!.advance = spaceEm * upem
+  const markAnchors = arabicOk && rules ? anchorsOf(seen.anchors.get(name), rules, cmap, index, outlines, upem) : null
+  // Kerning: pairs drawn closer than their advances, the middle value, where most draws agree.
+  const kerning: Kern[] = []
+  for (const [key, rooms] of seen.kerns.get(name) ?? []) {
+    const [first, second] = key.split('>').map((k) => index.get(k))
+    if (first === undefined || second === undefined || !arabicOk) continue
+    const sorted = [...rooms].sort((x, y) => x - y)
+    const middle = sorted[Math.floor(sorted.length / 2)]!
+    if (rooms.filter((r) => Math.abs(r - middle) <= 0.01).length < rooms.length * 0.6) continue
+    kerning.push({ first, second, value: Math.round(middle * upem), rtl: true })
+  }
   // A letter whose outline could not be read would be a blank in Office: it is left unmapped, so its
   // runs take the stand-in (fontsFor). Spaces and format marks are empty by nature.
   for (const [cp, gi] of [...cmap]) {
@@ -1174,9 +1414,12 @@ function keptFont(name: string, sources: Source[], fsType: number, seen: Seen, n
       latin: hasLatin,
       arabic: arabicOk,
       italicAngle: slanted ? -12 : 0,
-      arabicRules: arabicOk ? rules : null
+      arabicRules: arabicOk ? rules : null,
+      markAnchors,
+      kerning
     },
     cubic
   )
-  return { name: family, ttf, fsType, latin: hasLatin, arabic: arabicOk, heavy: HEAVY.test(style || plainName(name)), slanted, letters: new Set(cmap.keys()) }
+  const only = arabicOk ? new Map([...inLigatures].filter(([cp, l]) => l.length && cmap.has(cp))) : new Map<number, string[]>()
+  return { name: family, ttf, fsType, latin: hasLatin, arabic: arabicOk, heavy: HEAVY.test(style || plainName(name)), slanted, letters: new Set([...cmap.keys()].filter((cp) => !only.has(cp))), ...(only.size ? { inLigatures: only } : {}) }
 }

@@ -302,9 +302,15 @@ export function scene(d: PageDrawings, lines: Box[], width: number, height: numb
   // Pictures: each on its own, unless it is part of a piece of art (a logo with a picture in it).
   const images: PlacedImage[] = []
   for (const o of d.others.filter((o) => o.kind === 'image')) {
-    const host = regions.find((r) => within(o.box, r.box, 1) && area(o.box) < area(r.box) * 0.9)
-    if (host) host.members.push({ box: o.box, calls: [o.call, ...o.needs], order: o.call, heavy: true, other: o, ops: 0 })
-    else images.push({ box: o.box, calls: [o.call, ...o.needs], order: o.call, pixels: o.pixels ?? 0 })
+    // Or painted between a picture's own parts, over it: in it, or the picture (drawn whole at its
+    // first part) would cover it, or it the picture. Four cards made one picture and the shadows of the
+    // last three, each painted just before its card, came out over the cards (grey cards).
+    const between = (r: { box: Box; members: Item[] }): boolean => near(o.box, r.box, 0) && o.call > Math.min(...r.members.map((m) => m.order)) && o.call < Math.max(...r.members.map((m) => m.order))
+    const host = regions.find((r) => within(o.box, r.box, 1) && area(o.box) < area(r.box) * 0.9) ?? regions.find(between)
+    if (host) {
+      host.members.push({ box: o.box, calls: [o.call, ...o.needs], order: o.call, heavy: true, other: o, ops: 0 })
+      host.box = union([host.box, o.box])
+    } else images.push({ box: o.box, calls: [o.call, ...o.needs], order: o.call, pixels: o.pixels ?? 0 })
   }
   const art: ArtRegion[] = regions.map((r) => ({
     box: [Math.max(0, r.box[0]), Math.max(0, r.box[1]), Math.min(width, r.box[2]), Math.min(height, r.box[3])],
