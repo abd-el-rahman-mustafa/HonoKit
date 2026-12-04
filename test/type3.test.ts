@@ -9,6 +9,8 @@ import { keepFonts, seeKerns, seeMarks, shapeBrackets, type KeptFont, type Shown
 import { scene } from '@engine/office/scene'
 import { writeTrueType } from '@engine/office/truetype'
 import { glyphOutline } from '@engine/office/type3'
+import { modelOf } from '@engine/office/index'
+import type { ParagraphBlock } from '@engine/office/model'
 
 /**
  * Type 3 text as LibreOffice writes it (decisions §137): a font it cannot embed as TrueType (the
@@ -224,5 +226,46 @@ describe('Lines, brackets and pictures', () => {
     } finally {
       useKeptFonts(null)
     }
+  })
+})
+
+describe('Flowing Word: what sat on a dark card', () => {
+  /** A 16 × 16 RGB picture, as hex: one colour, or a black and white chequer. */
+  const picture = (chequer: boolean): string => {
+    let hex = ''
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) hex += chequer ? ((x + y) % 2 ? 'ffffff' : '000000') : '1a262b'
+    return stream(hex + '>', '/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode')
+  }
+  // A card's shadow (one soft colour) under its dark card with white text; a detailed picture under
+  // another card; pale text on the white page.
+  const pdf = (): Uint8Array =>
+    rawPdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F2 4 0 R >> /XObject << /Im1 6 0 R /Im2 7 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      stream(
+        'q 210 0 0 80 20 180 cm /Im1 Do Q 0.1 0.15 0.17 rg 25 185 200 70 re f 1 1 1 rg BT /F2 18 Tf 40 210 Td (Shadow card) Tj ET ' +
+          'q 120 0 0 80 260 180 cm /Im2 Do Q 0.1 0.15 0.17 rg 262 182 116 76 re f ' +
+          '0.9 0.9 0.9 rg BT /F2 14 Tf 40 60 Td (Pale note) Tj ET'
+      ),
+      picture(false),
+      picture(true)
+    ])
+  const model = (): ReturnType<typeof modelOf> => modelOf(pdf(), { removeTatweel: false, digits: 'keep' })
+  const paragraph = (m: ReturnType<typeof modelOf>, text: string): ParagraphBlock => m.pages[0]!.blocks.find((b): b is ParagraphBlock => b.kind === 'paragraph' && b.runs.map((r) => r.text).join('').includes(text))!
+
+  it('leaves out a shadow painted under a card, and keeps a detailed picture a card covers', () => {
+    const pictures = model().pages[0]!.blocks.filter((b) => b.kind === 'picture')
+    expect(pictures.length).toBe(1)
+    expect(pictures[0]!.box[0]).toBeGreaterThan(250)
+  })
+
+  it('gives white text on a dark card the card colour, and leaves pale text on the page alone', () => {
+    const m = model()
+    const card = paragraph(m, 'Shadow card').runs[0]!.colour
+    expect(card[0]).toBeLessThan(0.2)
+    expect(card[2]).toBeLessThan(0.25)
+    expect(paragraph(m, 'Pale note').runs[0]!.colour[0]).toBeGreaterThan(0.85)
   })
 })

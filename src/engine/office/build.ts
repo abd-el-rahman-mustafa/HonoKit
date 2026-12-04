@@ -70,11 +70,108 @@ function flattened(image: mupdf.Image, placed: mupdf.Matrix, box: Box): mupdf.Pi
   }
 }
 
-/** Pictures and ruled lines of a page (MuPDF's walker, which gives both with their boxes). */
+/**
+ * Soft and smooth: neighbouring pixels differ little on average (a blurred shadow, a glow), where a
+ * photo, a chart or a logo has edges. On RGB pixels, sampled.
+ */
+function smooth(pixmap: mupdf.Pixmap): boolean {
+  const px = pixmap.getPixels()
+  const n = pixmap.getNumberOfComponents()
+  const stride = pixmap.getStride()
+  const w = pixmap.getWidth()
+  const h = pixmap.getHeight()
+  if (w < 4 || h < 4 || n < 3) return false
+  const step = Math.max(1, Math.floor(Math.max(w, h) / 200))
+  let sum = 0
+  let count = 0
+  for (let y = 0; y < h - 1; y += step)
+    for (let x = 0; x < w - 1; x += step) {
+      const i = y * stride + x * n
+      const right = i + n
+      const below = i + stride
+      for (let c = 0; c < 3; c++) sum += Math.abs(px[i + c]! - px[right + c]!) + Math.abs(px[i + c]! - px[below + c]!)
+      count += 6
+    }
+  return count > 0 && sum / count < 1.5
+}
+
+/** Relative luminance (0 black, 1 white) of an sRGB colour with channels 0..1. */
+function luminance(c: readonly number[]): number {
+  const lin = (v: number): number => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+  return 0.2126 * lin(c[0]!) + 0.7152 * lin(c[1]!) + 0.0722 * lin(c[2]!)
+}
+
+/**
+ * Flowing writers put every line on white paper, leaving the page's drawings out: light text drawn
+ * on a dark card or band would vanish (white letters on white). Such a line takes the colour of the
+ * ground it was drawn on, read from the page as rendered just around the line (decisions §137).
+ * Light text on a light ground stays as it is.
+ */
+export function readableOnWhite(doc: PdfDoc, pageIndex: number, lines: StyledLine[]): StyledLine[] {
+  const light = (c: readonly number[]): boolean => luminance(c) > 0.45
+  if (!lines.some((l) => light(l.colour) || l.runs.some((r) => light(r.colour)))) return lines
+  let page: mupdf.Page | null = null
+  let pixmap: mupdf.Pixmap | null = null
+  try {
+    page = doc.loadPage(pageIndex)
+    const b = page.getBounds()
+    const k = Math.min(1, 1200 / Math.max(1, b[2] - b[0], b[3] - b[1]))
+    pixmap = page.toPixmap(mupdf.Matrix.scale(k, k), mupdf.ColorSpace.DeviceRGB, false, true)
+    const px = pixmap.getPixels()
+    const n = pixmap.getNumberOfComponents()
+    const stride = pixmap.getStride()
+    const [w, h, ox, oy] = [pixmap.getWidth(), pixmap.getHeight(), pixmap.getX(), pixmap.getY()]
+    // The ground: the middle colour of a ring just outside the line's box.
+    const ground = (box: Box): [number, number, number] | null => {
+      const pad = Math.max(1.5, (box[3] - box[1]) * 0.15)
+      const [x0, y0, x1, y1] = [Math.floor((box[0] - pad) * k) - ox, Math.floor((box[1] - pad) * k) - oy, Math.ceil((box[2] + pad) * k) - ox, Math.ceil((box[3] + pad) * k) - oy]
+      const reds: number[] = []
+      const greens: number[] = []
+      const blues: number[] = []
+      const take = (x: number, y: number): void => {
+        if (x < 0 || y < 0 || x >= w || y >= h) return
+        const i = y * stride + x * n
+        reds.push(px[i]!)
+        greens.push(px[i + 1]!)
+        blues.push(px[i + 2]!)
+      }
+      for (let x = x0; x <= x1; x++) (take(x, y0), take(x, y1))
+      for (let y = y0 + 1; y < y1; y++) (take(x0, y), take(x1, y))
+      if (reds.length < 8) return null
+      const mid = (v: number[]): number => v.sort((p, q) => p - q)[v.length >> 1]! / 255
+      return [mid(reds), mid(greens), mid(blues)]
+    }
+    return lines.map((l) => {
+      if (!light(l.colour) && !l.runs.some((r) => light(r.colour))) return l
+      const g = ground(l.box)
+      if (!g || luminance(g) > 0.3) return l
+      const fix = (c: [number, number, number]): [number, number, number] => (light(c) ? g : c)
+      return { ...l, colour: fix(l.colour), runs: l.runs.map((r) => ({ ...r, colour: fix(r.colour) })), ...(l.marker ? { marker: { ...l.marker, runs: l.marker.runs.map((r) => ({ ...r, colour: fix(r.colour) })) } } : {}) }
+    })
+  } catch {
+    return lines
+  } finally {
+    free(pixmap, page)
+  }
+}
+
+/**
+ * Pictures and ruled lines of a page (MuPDF's walker, which gives both with their boxes, in the
+ * order they are painted).
+ *
+ * Flowing writers leave the page's drawings out, so a picture painted only to sit under one (a
+ * card's shadow: soft and smooth, mostly covered by the card's fill painted after it) is left out
+ * too: alone it came out as a dark blurred box where the card was (decisions §137).
+ */
 function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
   const page = doc.loadPage(pageIndex)
   const stext = page.toStructuredText('preserve-images,vectors')
   const out: Extras = { pictures: [], pixels: [], vectors: [], segments: { h: [], v: [] } }
+  // Paint order of each picture and filled drawing, and which pictures could be a shadow.
+  let painted = 0
+  const pictureOrder: number[] = []
+  const soft: boolean[] = []
+  const fills: Array<{ box: Box; order: number }> = []
   try {
     stext.walk({
       onImageBlock(bbox: mupdf.Rect, m: mupdf.Matrix, image: mupdf.Image) {
@@ -100,6 +197,8 @@ function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
             const data = pixmap.asPNG()
             out.pictures.push({ kind: 'picture', box, data, type: 'png', width: pixmap.getWidth(), height: pixmap.getHeight() })
             out.pixels.push(image.getWidth() * image.getHeight())
+            pictureOrder.push(painted++)
+            soft.push(smooth(pixmap))
           } finally {
             free(pixmap)
           }
@@ -112,6 +211,7 @@ function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
         const w = x1 - x0
         const h = y1 - y0
         if (w > 0.2 || h > 0.2) out.vectors.push([x0, y0, x1, y1])
+        if (!flags.isStroked && w > 6 && h > 6) fills.push({ box: [x0, y0, x1, y1], order: painted++ })
         if (h <= 2.5 && w >= 8) out.segments.h.push({ y: (y0 + y1) / 2, x0, x1 })
         else if (w <= 2.5 && h >= 8) out.segments.v.push({ x: (x0 + x1) / 2, y0, y1 })
         else if (flags.isStroked && flags.isRectangle && w >= 8 && h >= 8) {
@@ -122,6 +222,19 @@ function extras(doc: PdfDoc, pageIndex: number, decode: boolean): Extras {
     })
   } finally {
     free(stext, page)
+  }
+  if (decode && fills.length) {
+    const area = (b: Box): number => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1])
+    const under = (i: number): boolean => {
+      const p = out.pictures[i]!.box
+      return (
+        soft[i]! &&
+        fills.some((f) => f.order > pictureOrder[i]! && f.box[0] >= p[0] - 1 && f.box[1] >= p[1] - 1 && f.box[2] <= p[2] + 1 && f.box[3] <= p[3] + 1 && area(f.box) >= area(p) * 0.6)
+      )
+    }
+    const keep = out.pictures.map((_, i) => !under(i))
+    out.pictures = out.pictures.filter((_, i) => keep[i])
+    out.pixels = out.pixels.filter((_, i) => keep[i])
   }
   return out
 }
@@ -689,7 +802,7 @@ export function buildModel(doc: PdfDoc, options: BuildOptions): DocModel {
     const { pictures, vectors, segments } = extras(doc, pl.index, true)
     const grids = findGrids(segments)
     const tables: TableBlock[] = []
-    let flowing = kept
+    let flowing = readableOnWhite(doc, pl.index, kept)
     let unmapped = pl.unreadable
     for (const grid of grids) {
       const inside = (l: StyledLine): boolean => {
