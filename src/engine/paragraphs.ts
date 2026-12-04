@@ -1,6 +1,6 @@
 import { detectDirection } from './bidi'
 import { fromDingbats, isDingbatsFont } from './dingbats'
-import { free, mupdf, type PdfDoc } from './mupdf'
+import { free, mupdf, rgbOf, type PdfDoc } from './mupdf'
 import { repairLigatureOrder, UNMAPPED } from './text'
 import { bracketsAsRead, clustersOf, joinPieces, readingOrder, splitAtGaps } from './readorder'
 
@@ -286,7 +286,7 @@ function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: G
     fillPath(path: mupdf.Path, _evenOdd: boolean, ctm: mupdf.Matrix, cs: mupdf.ColorSpace, colour: number[]) {
       if (!type3) return
       try {
-        lastFill = { box: path.getBounds(HAIR, ctm) as Box, colour: toRgb(Array.from(colour ?? [])) }
+        lastFill = { box: path.getBounds(HAIR, ctm) as Box, colour: rgbOf(cs, Array.from(colour ?? [])) }
       } catch {
         lastFill = null
       }
@@ -328,7 +328,7 @@ function drawnGlyphs(page: mupdf.PDFPage | mupdf.Page, pieces: Array<{ glyphs: G
     },
     fillText(text: mupdf.Text, ctm: mupdf.Matrix, cs: mupdf.ColorSpace, colour: number[]) {
       lastFill = null
-      const rgb = toRgb(Array.from(colour ?? []))
+      const rgb = rgbOf(cs, Array.from(colour ?? []))
       text.walk({
         showGlyph(font: mupdf.Font, trm: mupdf.Matrix, glyph: number, unicode: number, wmode: number) {
           // Nothing may throw back into MuPDF while it draws (its heap breaks): codes beyond Unicode are skipped.

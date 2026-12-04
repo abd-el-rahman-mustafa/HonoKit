@@ -1,4 +1,4 @@
-import { borrowed, free, mupdf, type PdfDoc } from '../mupdf'
+import { borrowed, free, mupdf, rgbOf, type PdfDoc } from '../mupdf'
 import type { Box } from './model'
 
 /**
@@ -72,34 +72,6 @@ const HAIR = new mupdf.StrokeState({ lineCap: 'Butt', lineJoin: 'Miter', lineWid
 const intersect = (a: Box, b: Box): Box => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]
 const empty = (b: Box): boolean => b[2] - b[0] <= 0.01 || b[3] - b[1] <= 0.01
 const within = (inner: Box, outer: Box, slack = 0.5): boolean => inner[0] >= outer[0] - slack && inner[1] >= outer[1] - slack && inner[2] <= outer[2] + slack && inner[3] <= outer[3] + slack
-
-/** A colour in any colour space as the page shows it in RGB (MuPDF's own conversion, ICC included). */
-const rgbCache = new Map<string, RGB>()
-function rgbOf(cs: mupdf.ColorSpace, colour: number[]): RGB {
-  if (cs.isRGB() && colour.length >= 3) return [colour[0]!, colour[1]!, colour[2]!]
-  if (cs.isGray() && colour.length >= 1) return [colour[0]!, colour[0]!, colour[0]!]
-  const key = `${cs.getName()}|${colour.join(',')}`
-  const known = rgbCache.get(key)
-  if (known) return known
-  let out: RGB = [0, 0, 0]
-  const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 1, 1], false)
-  const device = new mupdf.DrawDevice(mupdf.Matrix.identity, pixmap)
-  const path = new mupdf.Path()
-  try {
-    pixmap.clear(255)
-    path.rect(0, 0, 1, 1)
-    device.fillPath(path, false, mupdf.Matrix.identity, cs, colour as mupdf.Color, 1)
-    device.close()
-    const px = pixmap.getPixels()
-    out = [px[0]! / 255, px[1]! / 255, px[2]! / 255]
-  } catch {
-    /* an unusual colour space: black */
-  } finally {
-    free(path, device, pixmap)
-  }
-  rgbCache.set(key, out)
-  return out
-}
 
 const apply = (m: mupdf.Matrix, x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
 

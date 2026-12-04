@@ -39,14 +39,14 @@ const stream = (body: string, dict = ''): string => `<< ${dict} /Length ${body.l
  * "ABAB BA" in blue in a Type 3 font whose glyphs take the text's colour (d0, as LibreOffice's), at
  * 40 pt, and a green rectangle drawn as a real drawing.
  */
-function type3Pdf(): Uint8Array {
+function type3Pdf(paint = '0 0 1 rg', colourSpaces = ''): Uint8Array {
   const widths = Array.from({ length: 35 }, (_, i) => (i === 0 ? 250 : i === 33 ? 600 : i === 34 ? 700 : 0))
   return rawPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 4 0 R >> ${colourSpaces} >> /Contents 5 0 R >>`,
     `<< /Type /Font /Subtype /Type3 /Name /T3Sample /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 6 0 R /B 7 0 R /space 8 0 R >> /Encoding << /Type /Encoding /Differences [32 /space 65 /A /B] >> /FirstChar 32 /LastChar 66 /Widths [${widths.join(' ')}] /Resources << >> >>`,
-    stream('0 0 1 rg BT /F1 40 Tf 20 100 Td (ABAB BA) Tj ET 0 1 0 rg 300 20 50 30 re f'),
+    stream(`${paint} BT /F1 40 Tf 20 100 Td (ABAB BA) Tj ET 0 1 0 rg 300 20 50 30 re f`),
     stream('600 0 d0 q 10 0 0 10 0 0 cm 10 0 m 50 0 l 50 70 l 10 70 l h f Q'),
     stream('700 0 d0 100 0 m 600 0 l 350 700 l h f'),
     stream('250 0 d0')
@@ -91,6 +91,13 @@ describe('Type 3 text (LibreOffice)', () => {
     expect(line.text).toBe('ABAB BA')
     expect(line.colour[2]).toBeGreaterThan(0.9)
     expect(line.colour[0]).toBeLessThan(0.1)
+  })
+
+  it('reads a separation ink at full strength as the ink, not as white', () => {
+    // A newspaper's "Black" plate: tint 1 is full ink (a grey of 1 would be white).
+    const black = '/ColorSpace << /CS0 [/Separation /Black /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>] >>'
+    const line = styledLines(openPdf(type3Pdf('/CS0 cs 1 scn', black)), 0, { reading: true }).find((l) => l.text.includes('ABAB'))!
+    expect(Math.max(...line.colour)).toBeLessThan(0.3)
   })
 })
 

@@ -210,6 +210,38 @@ export function borrowed<T extends object>(thing: T): T {
 }
 
 /** Releases WASM memory. Safe to call on anything MuPDF handed out. */
+/**
+ * A colour in any colour space as the page shows it in RGB (MuPDF's own conversion, ICC included):
+ * one pixel painted in it. A separation's tint of 1 is full ink, black for a "Black" plate, where a
+ * grey 1 is white (a newspaper's body text in Separation Black came out white; decisions §137).
+ */
+const rgbCache = new Map<string, [number, number, number]>()
+export function rgbOf(cs: mupdf.ColorSpace, colour: number[]): [number, number, number] {
+  if (cs.isRGB() && colour.length >= 3) return [colour[0]!, colour[1]!, colour[2]!]
+  if (cs.isGray() && colour.length >= 1) return [colour[0]!, colour[0]!, colour[0]!]
+  const key = `${cs.getName()}|${colour.join(',')}`
+  const known = rgbCache.get(key)
+  if (known) return known
+  let out: [number, number, number] = [0, 0, 0]
+  const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 1, 1], false)
+  const device = new mupdf.DrawDevice(mupdf.Matrix.identity, pixmap)
+  const path = new mupdf.Path()
+  try {
+    pixmap.clear(255)
+    path.rect(0, 0, 1, 1)
+    device.fillPath(path, false, mupdf.Matrix.identity, cs, colour as mupdf.Color, 1)
+    device.close()
+    const px = pixmap.getPixels()
+    out = [px[0]! / 255, px[1]! / 255, px[2]! / 255]
+  } catch {
+    /* an unusual colour space: black */
+  } finally {
+    free(path, device, pixmap)
+  }
+  rgbCache.set(key, out)
+  return out
+}
+
 export function free(...things: Array<{ destroy?: () => void } | null | undefined>): void {
   for (const thing of things) {
     try {

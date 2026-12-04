@@ -235,6 +235,23 @@ describe.skipIf(files.length === 0)('browser fonts from the PDFs named for this 
             fonts.set(r.font, f)
           }
         }
+        // Letters the page draws only at zero width (a garbled font's marks behind Latin codes) are
+        // left out of a browser font on purpose (nativefont.ts): not counted as lost.
+        const advancing = new Map<string, Set<number>>()
+        const page = doc.loadPage(0)
+        const stext = page.toStructuredText('preserve-whitespace')
+        try {
+          stext.walk({
+            onChar(c: string, _o: mupdf.Point, font: mupdf.Font, size: number, quad: mupdf.Quad) {
+              if (Math.max(quad[0], quad[2], quad[4], quad[6]) - Math.min(quad[0], quad[2], quad[4], quad[6]) <= size * 0.01) return
+              const set = advancing.get(font.getName()) ?? new Set<number>()
+              set.add(c.codePointAt(0)!)
+              advancing.set(font.getName(), set)
+            }
+          })
+        } finally {
+          free(stext, page)
+        }
         let made = 0
         for (const [name, f] of fonts) {
           const bytes = browserFont(doc, 0, name, f.seen, f)
@@ -242,7 +259,7 @@ describe.skipIf(files.length === 0)('browser fonts from the PDFs named for this 
           made++
           const font = fontkit.create(Buffer.from(bytes)) as unknown as { hasGlyphForCodePoint(c: number): boolean; glyphForCodePoint(c: number): { id: number } }
           // Joining letters (Arabic) are never taken from a subset (§59): they show in the stand-in.
-          const lost = [...f.seen].filter((c) => c > 32 && !/[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]/.test(String.fromCodePoint(c)) && !font.hasGlyphForCodePoint(c))
+          const lost = [...f.seen].filter((c) => c > 32 && (advancing.get(name)?.has(c) ?? true) && !/[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]/.test(String.fromCodePoint(c)) && !font.hasGlyphForCodePoint(c))
           expect(lost.length / Math.max(1, f.seen.size), `${name}: ${String.fromCodePoint(...lost)}`).toBeLessThan(0.05)
         }
         console.log(`${basename(path)}: ${made}/${fonts.size} fonts shown as they are`)
