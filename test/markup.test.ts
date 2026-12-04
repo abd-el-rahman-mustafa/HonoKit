@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BRAND, MARKUP_KEY, OLD_MARKUP_KEYS } from '@shared/brand'
 import { free, mupdf, openPdf, saveBytes } from '@engine/mupdf'
-import { pageMarkups } from '@engine/markup'
+import { pageMarkups, reviseMarkup } from '@engine/markup'
 import { applyOperation } from '@ops/index'
 import { makeLatinPdf, makeRestrictedPdf } from './fixtures'
 
@@ -64,6 +64,34 @@ describe('markup', () => {
     const empty = await applyOperation(src, { op: 'markup', page: 0, markup: { kind: 'highlight', from: [5, 5], to: [8, 6], colour: '#ffff00' } })
     expect(empty.note?.key).toBe('note.noTextThere')
     expect(markups(empty.bytes)).toHaveLength(0)
+  })
+
+  it('writes no comment text entry for a comment without text, and removes it when the text is cleared', async () => {
+    const src = await makeLatinPdf(1)
+    const line = firstLine(src)
+    const mid = (line[1] + line[3]) / 2
+    const hasContents = (bytes: Uint8Array): boolean[] => {
+      const doc = openPdf(bytes)
+      try {
+        const annots = doc.findPage(0).get('Annots')
+        const out: boolean[] = []
+        for (let i = 0; i < annots.length; i++) out.push(!annots.get(i).get('Contents').isNull())
+        return out
+      } finally {
+        free(doc)
+      }
+    }
+    let { bytes } = await applyOperation(src, { op: 'markup', page: 0, markup: { kind: 'highlight', from: [line[0], mid], to: [line[2], mid], colour: '#ffff00' } })
+    expect(hasContents(bytes)).toEqual([false])
+    const [mark] = markups(bytes)
+    bytes = await reviseMarkup(bytes, 0, mark!.index, mark!.box, { text: 'Check this' })
+    expect(markups(bytes)[0]!.text).toBe('Check this')
+    bytes = await reviseMarkup(bytes, 0, mark!.index, mark!.box, { text: '' })
+    expect(hasContents(bytes)).toEqual([false])
+    expect(markups(bytes)[0]!.text).toBe('')
+    // A sticky note placed with nothing typed.
+    const note = await applyOperation(src, { op: 'markup', page: 0, markup: { kind: 'note', at: [300, 400], text: '', colour: '#facc15' } })
+    expect(hasContents(note.bytes).some(Boolean)).toBe(false)
   })
 
   it('draws a rectangle where it is placed, and moves and deletes it', async () => {

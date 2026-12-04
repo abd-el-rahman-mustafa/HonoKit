@@ -284,7 +284,7 @@ export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, 
         annot.setRect(noteRect(page, markup.at))
         annot.setIcon('Comment')
         annot.setColor(markup.colour)
-        annot.setContents(markup.text)
+        if (markup.text) annot.setContents(markup.text)
         stamp(annot, undefined, author)
         return true
       }
@@ -444,7 +444,9 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
         touch(doc, annot)
         await adoptFreeText(doc, page, annot, change)
       } else {
-        if (change.text !== undefined) annot.setContents(change.text)
+        // No text means no /Contents: some readers show a note mark for an empty one (Acrobat writes none).
+        if (change.text) annot.setContents(change.text)
+        else if (change.text === '') annot.getObject().delete('Contents')
         annot.setModificationDate(new Date())
         if (change.colour) annot.setColor(change.colour)
         annot.update()

@@ -408,6 +408,20 @@ describe('rearranging keeps labels, structure and the rest of the catalogue', ()
     expect(splitByRanges(pdf, [[2, 3]]).map(labels)).toEqual([['A-5', 'A-6']])
   })
 
+  it('keeps page labels whose style, prefix and start are indirect objects', async () => {
+    const src = await PDFDocument.load(await makeLatinPdf(4))
+    const ctx = src.context
+    const roman = ctx.register(ctx.obj({ S: 'r' }))
+    const prefix = ctx.register(PDFString.of('A-'))
+    const start = ctx.register(PDFNumber.of(5))
+    const style = ctx.register(ctx.obj({ S: PDFName.of('D'), P: prefix, St: start }))
+    src.catalog.set(PDFName.of('PageLabels'), ctx.register(ctx.obj({ Nums: [0, roman, 2, style] })))
+    const pdf = new Uint8Array(await src.save())
+    expect(labels(pdf)).toEqual(['i', 'ii', 'A-5', 'A-6'])
+    expect(labels(keepPages(pdf, [0, 3]))).toEqual(['i', 'A-6'])
+    expect(labels(keepPages(pdf, [3, 2, 1, 0]))).toEqual(['A-6', 'A-5', 'ii', 'i'])
+  })
+
   it('keeps language, viewer preferences and mark info; drops an open action to a deleted page', async () => {
     const pdf = await catalogPdf()
     const root = (bytes: Uint8Array): Record<string, string> =>
