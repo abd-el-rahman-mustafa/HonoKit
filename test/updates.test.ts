@@ -85,6 +85,8 @@ interface PrintStandard {
   xmp?: boolean
   /** Tag page 1's text (a structure element on page 1 only). */
   taggedFirst?: boolean
+  /** The document title in the Info dictionary. */
+  title?: string
 }
 
 /** pdf-lib keeps the Info dictionary private; test files set GTS_PDFXVersion and Trapped in it. */
@@ -104,6 +106,7 @@ async function makePrintPdf(o: PrintStandard): Promise<Uint8Array> {
     infoDict(pdf).set(PDFName.of('GTS_PDFXVersion'), PDFString.of(o.version))
     infoDict(pdf).set(PDFName.of('Trapped'), PDFName.of('False'))
   }
+  if (o.title) infoDict(pdf).set(PDFName.of('Title'), PDFString.of(o.title))
   if (o.xmp !== false && (o.version || o.claims)) {
     const version = o.version ? ` pdfxid:GTS_PDFXVersion="${o.version}"` : ''
     const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" ${XMP_NS}${version} ${o.claims ?? ''}/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`
@@ -175,6 +178,16 @@ describe('Combine, extract and split keep the PDF/X output intent and identifica
     const plain = await makeLatinPdf(2)
     const d = declared(mergePdfs([{ bytes: plain }, { bytes: plain }]))
     expect(d).toEqual({ intents: [], version: '', trapped: '', xmp: '' })
+  })
+
+  it('the new XMP packet leaves out characters XML does not allow', async () => {
+    const ctl = (n: number): string => String.fromCharCode(n)
+    const title = `Press${ctl(1)} run${ctl(0x0e)} ${ctl(0x0b)}two`
+    const x4 = await makePrintPdf({ condition: 'FOGRA39', version: 'PDF/X-4', title })
+    const d = declared(mergePdfs([{ bytes: x4 }, { bytes: x4 }]))
+    expect(d.xmp).toContain('<pdfxid:GTS_PDFXVersion>PDF/X-4<')
+    expect(d.xmp).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/)
+    expect(d.xmp).toContain('Press run two')
   })
 
   it('takes the PDF/X version from the XMP when only the XMP has it', async () => {
