@@ -744,6 +744,7 @@ const en = {
   'note.redactedSigned': '{areas} areas on {pages} pages removed. Checked: no text is left under them. The file was rewritten in full, so its digital signatures are no longer valid.',
   'note.redactLeftover': 'The marked content was removed, but some text is still in the file under the marks ({leftover} characters). Please do not share this file, and let us know about it.',
   'redact.leftoverTitle': 'Please do not share this file',
+  'redact.partlyTitle': 'Some letters beside the marks were removed too',
   'redact.unappliedTitle': 'The redaction marks are not applied',
   'redact.unappliedMessage': 'The text and pictures under the marks are still in the file. To remove them for good, go back and choose “Apply redactions” in the Redact tool.',
   'redact.goBack': 'Go back',
@@ -1974,6 +1975,7 @@ const ar: Record<Key, string> = {
   'note.redactedSigned': 'حُذفت {areas} مناطق في {pages} صفحات. تم التحقق: لم يبقَ نص تحتها. أُعيدت كتابة الملف كله، فلم تعد توقيعاته الرقمية صالحة.',
   'note.redactLeftover': 'حُذف المحتوى المحدد، لكن ما زال بعض النص في الملف تحت التحديدات (عدد الأحرف: {leftover}). يُرجى عدم مشاركة هذا الملف، وإبلاغنا بذلك.',
   'redact.leftoverTitle': 'يُرجى عدم مشاركة هذا الملف',
+  'redact.partlyTitle': 'حُذفت أيضًا أحرف بجوار التحديدات',
   'redact.unappliedTitle': 'لم تُطبَّق تحديدات التنقيح',
   'redact.unappliedMessage': 'ما زالت النصوص والصور التي تحت التحديدات موجودة في الملف. لحذفها نهائيًا، ارجع واختر «تطبيق التنقيح» في أداة التنقيح.',
   'redact.goBack': 'رجوع',
@@ -2488,6 +2490,7 @@ const enCounts = {
   'pagesMenu.delete': { one: 'Delete page…', other: 'Delete {count} pages…' },
   'pagesMenu.deleteNow': { one: 'Delete page', other: 'Delete {count} pages' },
   'redact.inside': { one: '1 more match is inside a longer word. To see it, turn off “Whole words only” and search again.', other: '{count} more matches are inside longer words. To see them, turn off “Whole words only” and search again.' },
+  'redact.partly': { one: '1 letter only partly under a mark was removed as well. Please check the page; you can undo until you save.', other: '{count} letters only partly under the marks were removed as well. Please check the pages; you can undo until you save.' },
   'redact.noText': { one: '1 page has no text to search, such as a scan. Please use “Recognize text” first, then search again.', other: '{count} pages have no text to search, such as scans. Please use “Recognize text” first, then search again.' }
 } satisfies Record<string, Forms>
 
@@ -2508,6 +2511,7 @@ const arCounts: Record<CountKey, Forms> = {
   'pagesMenu.delete': { one: 'حذف الصفحة…', two: 'حذف الصفحتين…', few: 'حذف {count} صفحات…', other: 'حذف {count} صفحة…' },
   'pagesMenu.deleteNow': { one: 'حذف الصفحة', two: 'حذف الصفحتين', few: 'حذف {count} صفحات', other: 'حذف {count} صفحة' },
   'redact.inside': { one: 'توجد نتيجة أخرى داخل كلمة أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', two: 'توجد نتيجتان أخريان داخل كلمات أطول. لعرضهما، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', few: 'توجد {count} نتائج أخرى داخل كلمات أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', other: 'توجد {count} نتيجة أخرى داخل كلمات أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.' },
+  'redact.partly': { one: 'حُذف أيضًا حرف واحد يقع جزء منه فقط تحت التحديد. يُرجى مراجعة الصفحة؛ يمكنك التراجع حتى تحفظ.', two: 'حُذف أيضًا حرفان يقع جزء منهما فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.', few: 'حُذفت أيضًا {count} أحرف يقع جزء منها فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.', other: 'حُذف أيضًا {count} حرفًا يقع جزء منها فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.' },
   'redact.noText': { one: 'توجد صفحة بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', two: 'توجد صفحتان بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', few: 'توجد {count} صفحات بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', other: 'توجد {count} صفحة بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.' }
 }
 

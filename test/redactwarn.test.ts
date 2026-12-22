@@ -109,6 +109,16 @@ describe('text left under the marks after applying', () => {
     expect(dialog()?.kind).toBe('shortcuts')
   })
 
+  it('letters only partly under a mark are told about in a dialog too', async () => {
+    const r = result('note.redacted')
+    api.apply.mockResolvedValue({ ...r, value: { ...r.value, note: { key: 'note.redacted', values: { areas: 1, pages: 1, leftover: 0, partly: 3 } } } })
+    await apply('d1', { op: 'redactApply' }, 'Redact')
+    const d = dialog()
+    if (d?.kind !== 'notice') throw new Error('no notice')
+    expect(d.message).toContain('3 letters only partly under the marks')
+    expect(d.message).toContain('Checked')
+  })
+
   it('a clean result stays a toast', async () => {
     api.apply.mockResolvedValue(result('note.redacted'))
     await apply('d1', { op: 'redactApply' }, 'Redact')

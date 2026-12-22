@@ -282,7 +282,7 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return { bytes: clearRedactionMarks(bytes, password) }
     case 'redactApply': {
       const r = await applyRedactions(bytes, { fill: rgbOf(op.fill), ...(op.label ? { label: op.label } : {}), sanitize: op.sanitize }, password)
-      return { bytes: r.bytes, note: { key: r.leftover > 0 ? 'note.redactLeftover' : r.signed ? 'note.redactedSigned' : 'note.redacted', values: { areas: r.areas, pages: r.pages, leftover: r.leftover } } }
+      return { bytes: r.bytes, note: { key: r.leftover > 0 ? 'note.redactLeftover' : r.signed ? 'note.redactedSigned' : 'note.redacted', values: { areas: r.areas, pages: r.pages, leftover: r.leftover, partly: r.partly } } }
     }
     case 'changeMarkup':
       return {

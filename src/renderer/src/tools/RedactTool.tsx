@@ -56,7 +56,7 @@ export function RedactTool({ view }: { view: DocView }) {
     if (!hits) return
     const chosen = hits.filter((_, i) => checked.has(i))
     if (chosen.length === 0) return
-    await apply(id, { op: 'redactMark', author: author || undefined, marks: chosen.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box }))) }, t('redact.marking'))
+    await apply(id, { op: 'redactMark', author: author || undefined, marks: chosen.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box, fit: true }))) }, t('redact.marking'))
     setFound(null)
   }
   const applyAll = async (): Promise<void> => {

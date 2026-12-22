@@ -897,7 +897,10 @@ export async function apply(id: string, op: OpInput, label: string): Promise<App
     putDoc(value.doc, false)
     const note = noteText(value.note)
     const missingFont = value.note?.key === 'note.fontSimilar' ? String(value.note.values?.font ?? '') : ''
+    // Letters a mark only partly covered went too: that must not pass by in a toast.
+    const partly = Number(value.note?.values?.partly ?? 0)
     if (value.note?.key === 'note.redactLeftover') notice(t('redact.leftoverTitle'), note!)
+    else if (partly > 0) notice(t('redact.partlyTitle'), `${tc('redact.partly', partly)} ${note}`)
     else if (note) toast('info', note, missingFont ? { label: t('font.find'), run: () => void window.api.findFont(missingFont) } : undefined)
     return value
   } catch (error) {

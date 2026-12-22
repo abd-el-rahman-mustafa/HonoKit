@@ -7,9 +7,11 @@ import { removeThreads } from './markup'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
-import { countLetters, extractLines, foldQuery, HAS_TEXT, matchUnits, runBoxes, textRuns, unreadable, type TextLine } from './text'
+import { countLetters, extractLines, foldQuery, HAS_TEXT, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, type TextLine } from './text'
 import { drawnResources, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
+import { lettersNear, type Letter } from './letters'
+import { centreInside, fittedMarks, mustGo, partlyMarked, removeMarkedText } from './redacttext'
 import { dropRemovedAnnotRefs } from './structtext'
 
 /**
@@ -216,14 +218,19 @@ export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: Re
   return { hits, inside, noText: hits.length ? 0 : noText }
 }
 
-/** Adds redaction marks (Redact annotations, a red outline until applied). */
-export function markForRedaction(bytes: Uint8Array, marks: Array<{ page: number; box: Box }>, password?: string, author?: string): Uint8Array {
+/**
+ * Adds redaction marks (Redact annotations, a red outline until applied). A mark with `fit` is on
+ * text (from Find, or dragged along a line) and is drawn as tight as its letters; an area drawn by
+ * hand stays as it was drawn.
+ */
+export function markForRedaction(bytes: Uint8Array, marks: Array<{ page: number; box: Box; fit?: boolean | undefined }>, password?: string, author?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
-    const byPage = new Map<number, Box[]>()
-    for (const m of marks) byPage.set(m.page, [...(byPage.get(m.page) ?? []), m.box])
-    for (const [p, boxes] of byPage) {
+    const byPage = new Map<number, typeof marks>()
+    for (const m of marks) byPage.set(m.page, [...(byPage.get(m.page) ?? []), m])
+    for (const [p, wanted] of byPage) {
       if (p < 0 || p >= doc.countPages()) throw new PdfError('bad-arguments', 'No such page.')
+      const boxes = [...wanted.filter((m) => !m.fit).map((m) => m.box), ...fittedMarks(doc, p, wanted.filter((m) => m.fit).map((m) => m.box))]
       const page = doc.loadPage(p) as mupdf.PDFPage
       try {
         for (const box of boxes) {
@@ -592,10 +599,12 @@ function removeCovered(doc: PdfDoc, pageIndex: number, boxes: Box[]): void {
 /**
  * Characters still readable on the marks of `check`: text on the page (our own boxes and labels
  * aside — only the overlay XObjects named in `overlays` are left out, nothing else), and the
- * comments and field values of anything still lying on a mark.
+ * comments and field values of anything still lying on a mark. `partly`: how many letters of
+ * `before` went although less than half of them was under a mark.
  */
-function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: number; box: Box }>, overlays: Map<number, Set<string>>): number {
+function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: number; box: Box }>, overlays: Map<number, Set<string>>, before: Map<number, Letter[]>): { leftover: number; partly: number } {
   let leftover = 0
+  let partly = 0
   for (const p of pages) {
     const boxes = marks.filter((m) => m.page === p).map((m) => m.box)
     // Our overlay is blanked in this copy only, so the label's letters are not counted.
@@ -603,6 +612,10 @@ function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: numb
     const xobjects = check.findPage(p).getInheritable('Resources')
     const dict = xobjects.isDictionary() ? xobjects.get('XObject') : null
     if (ours && dict?.isDictionary()) for (const name of ours) if (dict.get(name).isStream()) dict.get(name).writeStream(new Uint8Array(0))
+    // Letters whose middle is outside the marks but whose ink is under them count too, in every layer.
+    const now = lettersNear(check, p, boxes)
+    leftover += now.filter((l) => !/[\s\p{Cn}\p{Cf}]/u.test(l.c) && l.c !== UNMAPPED && !boxes.some((b) => centreInside(l, b)) && mustGo(l, boxes)).length
+    partly += partlyMarked(before.get(p) ?? [], now, boxes).length
     for (const line of extractLines(check, p))
       for (const g of line.glyphs) {
         if (/\s/.test(g.c)) continue
@@ -624,7 +637,7 @@ function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: numb
       free(page)
     }
   }
-  return leftover
+  return { leftover, partly }
 }
 
 /** XObject names in each page's resources, to tell afterwards which ones the overlay added. */
@@ -657,9 +670,10 @@ function rewritten(doc: PdfDoc): Uint8Array {
 /**
  * Applies every redaction mark. Returns how many areas went, how many characters were found
  * under them afterwards (must be 0), and whether the file was signed: its signatures no longer
- * hold, since the whole file is rewritten (as Acrobat warns).
+ * hold, since the whole file is rewritten (as Acrobat warns). `partly` counts letters that had to
+ * go though a mark covers less than half of them, so the person can be told.
  */
-export async function applyRedactions(bytes: Uint8Array, options: RedactOptions, password?: string): Promise<{ bytes: Uint8Array; areas: number; pages: number; leftover: number; signed: boolean }> {
+export async function applyRedactions(bytes: Uint8Array, options: RedactOptions, password?: string): Promise<{ bytes: Uint8Array; areas: number; pages: number; leftover: number; partly: number; signed: boolean }> {
   const doc = openPdf(bytes, password)
   try {
     const marks = redactionMarks(doc)
@@ -675,14 +689,23 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
     // Collected before the marks are applied and taken off the pages; their replies go after.
     const markObjects = redactionMarkObjects(doc, pages)
     const drawn = drawnResources(doc, pages)
+    const before = new Map<number, Letter[]>()
     for (const p of pages) {
+      const boxes = marks.filter((m) => m.page === p).map((m) => m.box)
+      const letters = lettersNear(doc, p, boxes)
+      before.set(p, letters)
       // MuPDF's rewrite of the page misreads T*, ' and " after a Td and can move text far from the
       // marks: every move is made explicit first (decisions §58).
-      try {
-        explicitLeading(doc, p)
-      } catch {
-        // left as it is
+      const steady = (): void => {
+        try {
+          explicitLeading(doc, p)
+        } catch {
+          // left as it is
+        }
       }
+      steady()
+      // The text first where a mark reaches into the lines beside it, so that they stay.
+      const textDone = removeMarkedText(doc, p, boxes, letters, steady)
       const page = doc.loadPage(p) as mupdf.PDFPage
       try {
         // The removed text's /ActualText and /Alt go with it.
@@ -690,7 +713,7 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
         // drawing that reaches past the mark's edge — an outlined word, a signature, a line of a
         // chart — otherwise keeps every one of its drawing instructions in the file, under the
         // painted box, for anyone to read back (§105).
-        clearReplacementText(doc, p, () => page.applyRedactions(false, mupdf.PDFPage.REDACT_IMAGE_PIXELS, mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED, mupdf.PDFPage.REDACT_TEXT_REMOVE))
+        clearReplacementText(doc, p, () => page.applyRedactions(false, mupdf.PDFPage.REDACT_IMAGE_PIXELS, mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED, textDone ? mupdf.PDFPage.REDACT_TEXT_NONE : mupdf.PDFPage.REDACT_TEXT_REMOVE))
       } finally {
         free(page)
       }
@@ -719,23 +742,21 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
         }
       }
     }
-    const before = xobjectNames(doc, pages)
+    const namesBefore = xobjectNames(doc, pages)
     placeOverlay(doc, new Uint8Array(await overlay.save()), frames)
     const after = xobjectNames(doc, pages)
-    const overlays = new Map([...after].map(([p, names]) => [p, new Set([...names].filter((n) => !before.get(p)?.has(n)))]))
+    const overlays = new Map([...after].map(([p, names]) => [p, new Set([...names].filter((n) => !namesBefore.get(p)?.has(n)))]))
     if (options.sanitize) sanitize(doc)
     // A removed comment's tag would still write it, its text included, into the file.
     dropRemovedAnnotRefs(doc)
     const out = options.sanitize ? withoutOwnedHiddenData(rewritten(doc), password) : rewritten(doc)
     // Check the saved file: nothing readable is left under any mark.
     const check = openPdf(out, password)
-    let leftover = 0
     try {
-      leftover = leftoverUnder(check, pages, marks, overlays)
+      return { bytes: out, areas: marks.length, pages: pages.length, ...leftoverUnder(check, pages, marks, overlays, before), signed }
     } finally {
       free(check)
     }
-    return { bytes: out, areas: marks.length, pages: pages.length, leftover, signed }
   } finally {
     free(doc)
   }
