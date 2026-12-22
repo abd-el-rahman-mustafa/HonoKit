@@ -7,12 +7,12 @@
   <zip-file>
     <pe-file path="app/HonoKit.exe"
              product-name="HonoKit" product-version="${exeVersion}"
-             company-name="HonoKit contributors">
+             company-name="aamus">
       <authenticode-sign />
     </pe-file>
     <pe-file path="uninstaller/HonoKit-uninstaller.exe"
              product-name="HonoKit" product-version="${version}"
-             company-name="HonoKit contributors">
+             company-name="aamus">
       <authenticode-sign />
     </pe-file>
   </zip-file>
