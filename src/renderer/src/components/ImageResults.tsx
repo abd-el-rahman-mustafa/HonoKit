@@ -500,7 +500,7 @@ export function ResultFacts({ before, result }: { before: ImageFileInfo; result:
         <span className="text-muted">{formatBytes(language, before.size)}</span>
         <ArrowRight size={12} className="text-faint rtl:rotate-180" />
         <span>{formatBytes(language, result.size)}</span>
-        {result.unchanged ? null : f.sizeChange > 0 ? (
+        {result.unchanged && !result.cleaned ? null : f.sizeChange > 0 ? (
           <span className="rounded-full bg-ok/12 px-1.5 text-[11px] text-ok" data-size-change="">
             {t('img.saved', { percent: num(language, f.sizeChange) })}
           </span>
@@ -521,7 +521,7 @@ export function ResultFacts({ before, result }: { before: ImageFileInfo; result:
         {formatSpec(result.format).label}
         {result.quality !== undefined && <span className="ms-1 font-normal text-muted">· {t('img.qualityUsed', { quality: num(language, result.quality) })}</span>}
       </dd>
-      {result.unchanged && <dd className="col-span-2 text-muted">{t('img.unchangedLong')}</dd>}
+      {result.unchanged && <dd className="col-span-2 text-muted">{t(result.cleaned ? 'img.unchangedCleaned' : 'img.unchangedLong')}</dd>}
     </dl>
   )
 }
@@ -533,7 +533,7 @@ export function ResultStrip({ items, selected, onSelect }: { items: Array<{ key:
   return (
     <div className="flex shrink-0 gap-2 overflow-x-auto border-t border-line bg-surface px-4 py-3" role="listbox" aria-label={t('img.results')} data-result-strip="">
       {items.map((x) => {
-        const change = x.result && x.before && !x.result.unchanged ? resultFacts(x.before, x.result).sizeChange : null
+        const change = x.result && x.before && (!x.result.unchanged || x.result.cleaned) ? resultFacts(x.before, x.result).sizeChange : null
         return (
           <button
             key={x.key}

@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { Check as CheckIcon, FlipHorizontal2, FlipVertical2, MapPin, Minus, RotateCcw, RotateCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { format as formatSpec, GROUP_ORDER, WRITABLE, type FormatId } from '@shared/imageFormats'
-import { resizedSize, type Animate, type ImageJob, type ImageMetadata, type Output } from '@shared/imageOps'
+import { keepsFrames, resizedSize, type Animate, type ImageJob, type ImageMetadata, type Output } from '@shared/imageOps'
 import { formatBytes } from '../i18n'
 import { useStore, useT, type ImageToolId, type t as translateFn } from '../store'
 import { Button, Check, ColourPicker, NumberInput, Section, Segmented, Select, Spinner, Switch } from '../components/ui'
@@ -204,9 +204,9 @@ export function jobFor(tool: ImageToolId, o: ImgOptions, card: Card): ImageJob {
       return { rotate: { angle, flipH: o.flipH, flipV: o.flipV, background }, output: { format: 'same', quality: 92, keepAnimation: true } }
     }
     case 'imgIcon':
-      return { output: { format: o.iconFormat, iconSizes: o.iconFormat === 'cur' ? [Math.min(256, Math.max(...o.iconSizes.filter((s) => s <= 256), 32))] : o.iconSizes } }
+      return { output: { format: o.iconFormat, iconSizes: o.iconFormat === 'cur' ? [32] : o.iconSizes } }
     case 'imgInfo':
-      return { output: { format: 'same', quality: 95, keepMetadata: false, keepAnimation: true } }
+      return { output: { format: 'same', quality: 95, keepMetadata: false, keepAnimation: true, detailsOnly: true } }
     case 'imgUpscale':
       return { ai: { upscale: o.upscale }, output: { format: 'same', quality: 92 } }
     case 'imgRemoveBg':
@@ -294,13 +294,12 @@ export function previewLine(tool: ImageToolId, o: ImgOptions, card: Card, t: T):
 export function cardNotes(tool: ImageToolId, o: ImgOptions, card: Card, t: T): Array<{ text: string; warn: boolean }> {
   const info = card.info
   if (!info) return []
-  // As the engine decides: an animation is a picture of several frames in a format that animates;
-  // other several-page pictures (a TIFF of scanned pages) give their first page only.
-  const animated = info.frames > 1 && formatSpec(info.format).animation === true && info.format !== 'pdf'
-  const pages = info.frames > 1 && !animated && info.format !== 'pdf'
+  const animated = info.frames > 1 && formatSpec(info.format).animation === true
   const out: Array<{ text: string; warn: boolean }> = []
+  // As the engine decides: an animation stays one where the tool and the format allow it; the pages of
+  // a TIFF or a PDF give the first one only. Make a GIF and GIF to pictures handle frames themselves.
+  if (info.frames > 1 && tool !== 'imgGif' && tool !== 'imgFrames' && !keepsFrames(info, jobFor(tool, o, card))) out.push({ text: t(animated ? 'img.note.firstFrame' : 'img.note.firstPage'), warn: true })
   if (tool === 'imgResize') {
-    if (pages) out.push({ text: t('img.note.firstPage'), warn: true })
     if (o.resizeBy === 'filesize') {
       if (animated) out.push({ text: t('img.note.animSize'), warn: true })
       // Kept as it is when re-saving would not make it smaller (neverLarger).
@@ -317,8 +316,6 @@ export function cardNotes(tool: ImageToolId, o: ImgOptions, card: Card, t: T): A
   } else if (tool === 'imgConvert' || tool === 'imgToJpg') {
     const spec = formatSpec(o.format)
     if (info.hasAlpha && !spec.alpha) out.push({ text: t('img.note.toBackground'), warn: true })
-    if (animated && (!spec.animation || !o.keepAnimation)) out.push({ text: t('img.note.firstFrame'), warn: true })
-    if (pages) out.push({ text: t('img.note.firstPage'), warn: true })
     if (info.format === o.format) out.push({ text: t('img.note.sameFormat', { format: spec.label }), warn: false })
   }
   return out

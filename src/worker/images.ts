@@ -1,9 +1,9 @@
 import { constants, existsSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import type { Animate, ImageJob, ImageResult, ImageRunResult } from '@shared/imageOps'
-import { animatePictures, animationFrames, describeImage, detectRegions, frameToPng, readMetadata, runImageJob, sameFormat } from '@engine/img/tools'
+import { sameFormat, type Animate, type ImageJob, type ImageResult, type ImageRunResult } from '@shared/imageOps'
+import { animatePictures, animationFrames, describeImage, detectRegions, frameToPng, originalFor, readMetadata, runImageJob } from '@engine/img/tools'
 import { encode, openBytes, openPicture } from '@engine/img/picture'
 import type { Detect, Output } from '@shared/imageOps'
 import { format } from '@shared/imageFormats'
@@ -72,12 +72,16 @@ export async function imageRun(source: string, job: ImageJob, base: string, repl
   const started = Date.now()
   const out = await runImageJob(source, job, progress)
   const old = replaceable(base, replacing, [source])
-  const original = await stat(source)
   const timing = { method: out.method, ms: Date.now() - started }
-  // Compress: a picture that is already as small as it gets is kept as it was, not made bigger.
-  if (job.output.neverLarger && !job.crop && !job.rotate && !job.resize && out.data.length >= original.size && extname(source).slice(1).toLowerCase() === out.ext) {
-    const { path, replaced } = await writeResult(base, out.ext, (to) => copyFile(source, to, constants.COPYFILE_EXCL), old)
-    return { source, path, size: original.size, width: out.width, height: out.height, format: out.format, frames: out.frames, unchanged: true, ...timing, replaced }
+  // Compress: a picture that is already as small as it gets is kept as it was, not made bigger; its
+  // details still go when they are not to be kept.
+  if (job.output.neverLarger && !job.crop && !job.rotate && !job.resize && extname(source).slice(1).toLowerCase() === out.ext) {
+    const original = await originalFor(source, out.format, job.output.keepMetadata === true)
+    if (original && out.data.length >= original.data.length) {
+      const { data, cleaned } = original
+      const { path, replaced } = await writeResult(base, out.ext, (to) => (cleaned ? writeNew(to, data) : copyFile(source, to, constants.COPYFILE_EXCL)), old)
+      return { source, path, size: data.length, width: out.width, height: out.height, format: out.format, frames: out.frames, unchanged: true, cleaned, ...timing, replaced }
+    }
   }
   const { path, replaced } = await writeResult(base, out.ext, (to) => writeNew(to, out.data), old)
   return { source, path, size: out.data.length, width: out.width, height: out.height, format: out.format, frames: out.frames, quality: out.quality, missedTarget: out.missedTarget, ...timing, replaced }
@@ -92,7 +96,7 @@ export async function imageAnimate(sources: string[], options: Animate, base: st
 
 /** Every frame of an animation as PNG files in a new folder beside `base`. */
 export async function imageFrames(source: string, base: string): Promise<ImageResult[]> {
-  const { frames } = await animationFrames(source)
+  const { frames, density } = await animationFrames(source)
   let folder = base
   for (let n = 2; existsSync(folder); n++) folder = `${base} (${n})`
   await mkdir(folder, { recursive: true })
@@ -101,7 +105,7 @@ export async function imageFrames(source: string, base: string): Promise<ImageRe
   const results: ImageResult[] = []
   for (const [i, frame] of frames.entries()) {
     const path = join(folder, `${stem} ${String(i + 1).padStart(digits, '0')}.png`)
-    const data = await frameToPng(frame)
+    const data = await frameToPng(frame, density)
     await writeNew(path, data)
     results.push({ source, path, size: data.length, width: frame.width, height: frame.height, format: 'png', frames: 1 })
   }
@@ -123,7 +127,7 @@ export async function imageSaveEdited(png: Uint8Array, source: string, output: O
   const spec = format(target)
   const sourceExt = extname(source).slice(1).toLowerCase()
   const ext = output.ext && spec.ext.includes(output.ext) ? output.ext : output.format === 'same' && spec.ext.includes(sourceExt) ? sourceExt : spec.ext[0]!
-  const out = await encode(edited.pipeline(), { format: target, quality: output.quality ?? 92, background: output.background, iconSizes: output.iconSizes })
+  const out = await encode(edited.pipeline(), { format: target, quality: output.quality ?? 92, background: output.background, iconSizes: output.iconSizes, density: original.density })
   // Saving again in the same editing session updates the copy saved before (§77).
   const { path, replaced } = await writeResult(base, ext, (to) => writeNew(to, out.data), replaceable(base, replacing, [source]))
   return { source, path, size: out.data.length, width: out.width, height: out.height, format: target, frames: 1, replaced }

@@ -4,6 +4,7 @@ import sharp, { type Sharp } from 'sharp'
 import UPNG from 'upng-js'
 import { format, type FormatId } from '@shared/imageFormats'
 import { PdfError } from '../errors'
+import { declaredDensity, jpegWithDensity, pngDensity, pngWithDensity } from './details'
 import { magickDecode, magickEncode, type RgbaFrame } from './magick'
 import { sniff } from './sniff'
 import { writeIco, writeIcns } from './icns'
@@ -70,7 +71,7 @@ export async function openBytes(bytes: Uint8Array, name: string, options: { page
       const png = UPNG.decode(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer)
       const rgba = UPNG.toRGBA8(png)
       const frames = rgba.map((data, i) => ({ data: new Uint8Array(data), width: png.width, height: png.height, delay: Math.round((png.frames[i]?.delay ?? 100) / 10) }))
-      return fromFrames(name, id, frames, png.tabs.acTL?.num_plays ?? 0, buffer.length, null)
+      return fromFrames(name, id, frames, png.tabs.acTL?.num_plays ?? 0, buffer.length, pngDensity(buffer))
     } catch (error) {
       throw new PdfError('corrupt', `${name}: ${(error as Error).message}`)
     }
@@ -93,7 +94,7 @@ export async function openBytes(bytes: Uint8Array, name: string, options: { page
         loop: meta.loop ?? 0,
         hasAlpha: meta.hasAlpha ? await seeThrough(buffer, pages) : false,
         size: buffer.length,
-        density: meta.density ?? null,
+        density: declaredDensity(id, buffer, meta),
         pipeline: (animated = false) => sharp(buffer, { limitInputPixels: LIMIT, animated: animated && pages > 1, autoOrient: true, failOn: 'none' })
       }
     } catch (error) {
@@ -103,7 +104,7 @@ export async function openBytes(bytes: Uint8Array, name: string, options: { page
   }
 
   try {
-    const decoded = await magickDecode(bytes, spec.magick, spec.animation === true)
+    const decoded = await magickDecode(bytes, spec.magick, spec.animation === true, spec.group !== 'raw')
     return fromFrames(name, id, decoded.frames, decoded.loop, buffer.length, decoded.density)
   } catch (error) {
     throw new PdfError('corrupt', `${name}: ${(error as Error).message}`)
@@ -210,6 +211,8 @@ export interface EncodeOptions {
   loop?: number
   /** Milliseconds per frame, for animations built here. */
   delays?: number[]
+  /** Dots per inch to write, in the formats that can store it (with or without keepMetadata). */
+  density?: number | null
 }
 
 export interface Encoded {
@@ -230,6 +233,10 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
   let pipe = input
   // sharp drops metadata and converts to sRGB unless told otherwise.
   if (options.keepMetadata) pipe = pipe.keepMetadata()
+  const density = options.density ?? null
+  // WebP and AVIF have no other place for the resolution than an EXIF block: one without the source's.
+  if (density && (options.format === 'webp' || options.format === 'avif') && !options.keepMetadata) pipe = pipe.withExif({})
+  if (density && (options.format === 'webp' || options.format === 'avif' || options.keepMetadata)) pipe = pipe.withDensity(density)
   if (!spec.alpha) pipe = pipe.flatten({ background: options.background ?? '#ffffff' })
   const delay = options.delays ?? source?.delays
   const loop = options.loop ?? source?.loop ?? 0
@@ -241,6 +248,9 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
     const pageHeight = (info as { pageHeight?: number }).pageHeight ?? info.height
     return { data, width: info.width, height: pageHeight, frames }
   }
+
+  /** The resolution written into the finished file: no EXIF block is needed for it there. */
+  const printed = (out: Encoded, write: (data: Buffer, density: number) => Buffer): Encoded => (density ? { ...out, data: write(out.data, density) } : out)
 
   /** The pipeline as RGBA frames (one per page when animated). */
   const frames = async (animated: boolean): Promise<RgbaFrame[]> => {
@@ -255,16 +265,19 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
     case 'sharp':
       switch (options.format) {
         case 'jpg':
-          return finish(pipe.jpeg({ quality, mozjpeg: true, progressive: options.progressive ?? true, chromaSubsampling: quality >= 90 ? '4:4:4' : '4:2:0' }))
+          return printed(await finish(pipe.jpeg({ quality, mozjpeg: true, progressive: options.progressive ?? true, chromaSubsampling: quality >= 90 ? '4:4:4' : '4:2:0' })), jpegWithDensity)
         case 'png':
-          return finish(
-            pipe.png({
-              compressionLevel: 9,
-              adaptiveFiltering: true,
-              progressive: options.progressive ?? false,
-              palette: options.palette ?? false,
-              ...(options.palette ? { quality, colours: options.colours ?? 256, effort: options.effort ?? 7, dither: 1 } : {})
-            })
+          return printed(
+            await finish(
+              pipe.png({
+                compressionLevel: 9,
+                adaptiveFiltering: true,
+                progressive: options.progressive ?? false,
+                palette: options.palette ?? false,
+                ...(options.palette ? { quality, colours: options.colours ?? 256, effort: options.effort ?? 7, dither: 1 } : {})
+              })
+            ),
+            pngWithDensity
           )
         case 'webp':
           return finish(pipe.webp({ quality, lossless: options.lossless ?? false, effort: Math.min(6, options.effort ?? 4), smartSubsample: true, ...animation }))
@@ -273,7 +286,7 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
         case 'gif':
           return finish(pipe.gif({ colours: options.colours ?? 256, effort: Math.min(10, options.effort ?? 7), dither: 1, reuse: true, ...animation }))
         case 'tiff':
-          return finish(pipe.tiff({ compression: options.tiffCompression ?? 'lzw', quality, predictor: options.tiffCompression === 'jpeg' ? 'none' : 'horizontal' }))
+          return finish(pipe.tiff({ compression: options.tiffCompression ?? 'lzw', quality, predictor: options.tiffCompression === 'jpeg' ? 'none' : 'horizontal', ...(density ? { xres: density / 25.4, yres: density / 25.4 } : {}) }))
       }
       throw new PdfError('unsupported', `no writer for ${spec.label}`)
 
@@ -289,7 +302,7 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
           list.length > 1 ? list.map((f) => f.delay * 10) : undefined
         )
       )
-      return { data, width: first.width, height: first.height, frames: list.length }
+      return printed({ data, width: first.width, height: first.height, frames: list.length }, pngWithDensity)
     }
 
     case 'own': {
@@ -307,13 +320,13 @@ export async function encode(input: Sharp, options: EncodeOptions, source?: Pick
     case 'magick': {
       if (options.format === 'pdf') {
         const page = await pipe.jpeg({ quality, mozjpeg: true }).toBuffer({ resolveWithObject: true })
-        const data = await pdfOfJpeg(page.data, page.info.width, page.info.height)
+        const data = await pdfOfJpeg(page.data, page.info.width, page.info.height, density ?? undefined)
         return { data, width: page.info.width, height: page.info.height, frames: 1 }
       }
       const list = await frames(spec.animation === true)
       const defines: Array<[string, string, string]> = []
       if (options.format === 'jxl') defines.push(['JXL', 'effort', String(Math.min(9, Math.max(1, options.effort ?? 7)))])
-      const data = Buffer.from(await magickEncode(list, spec.magick!, { quality, lossless: options.lossless, defines }, loop))
+      const data = Buffer.from(await magickEncode(list, spec.magick!, { quality, lossless: options.lossless, density: density ?? undefined, defines }, loop))
       return { data, width: list[0]!.width, height: list[0]!.height, frames: list.length }
     }
     default:
