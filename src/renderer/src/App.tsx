@@ -6,7 +6,7 @@ import { ImageToolView } from './components/ImageToolView'
 import { PhotoEditor } from './components/PhotoEditor'
 import { READABLE_EXTENSIONS } from '@shared/imageFormats'
 import { fileKind } from '@shared/opening'
-import { modalIsOpen } from '@shared/pagekeys'
+import { modalIsOpen, typingInField } from '@shared/pagekeys'
 import { ScanView, SCAN_TOOLS, type ScanGoal } from './components/ScanView'
 import { ContextMenu, menuIsOpen } from './components/ContextMenu'
 import { Home } from './components/Home'
@@ -50,7 +50,8 @@ function useShortcuts(): void {
       if (s.dialog || s.busy || (s.active && s.jobs[s.active]) || modalIsOpen()) return
       const view = activeView()
       const mod = e.ctrlKey || e.metaKey
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement
+      // A field has the keys, or a text box is open on the page (also while its format bar has the focus).
+      const typing = typingInField() || !!view?.textEdit
       const k = e.key.toLowerCase()
       if (mod && k === 'o') {
         // Open…: PDFs and pictures, each to its viewer (§75).

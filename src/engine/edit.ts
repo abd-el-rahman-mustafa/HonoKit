@@ -12,8 +12,10 @@ import { explicitLeading, repairLeading } from './contentfix'
 import { safeRedact } from './saferedact'
 import { covers, NATIVE_PREFIX, nativeFont, nativeTJ, nativeWidth, type NativeFont } from './nativefont'
 import { embeddedFont, installedFamily, isStandardFamily } from './docfonts'
-import { unreadable } from './text'
+import { UNMAPPED, unreadable } from './text'
 import { hardLines } from './rows'
+import { aroundSlanted, keepPage, removeAround, slantedKept, type Around, type Place } from './slanted'
+import { stopPoint } from './stop'
 import { carryStyles, isMarker, mark, paletteOf, plainText, segments, spansOf, unmark, type RunStyle, type StyledSpan } from './richtext'
 
 /**
@@ -325,8 +327,11 @@ function core(l: StyledLine, trim = 0.2): Box {
  * letter of the targets gone. Tightly set lines (a magazine cover's headline) reach into each
  * other, and removing one took letters of the next; then a narrower band is tried on a fresh copy.
  * Returns the document the removal was made in (it may be a new one).
+ *
+ * With `around`, text at an angle that comes near is held out of the removal's reach (slanted.ts), and
+ * must be exactly as it was after it.
  */
-function redactChecked(doc: PdfDoc, bytes: Uint8Array, password: string | undefined, pageIndex: number, all: StyledLine[], targets: StyledLine[]): Removal {
+function redactChecked(doc: PdfDoc, bytes: Uint8Array, password: string | undefined, pageIndex: number, all: StyledLine[], targets: StyledLine[], around: Around | null): Removal {
   // What a reader sees: spaces, tatweel, invisible marks and format characters do not count, and
   // mirrored pairs are one (an Arabic producer's text may store » where the page shows «).
   const visible = (t: string): string[] => [...t.replace(/[\sـً-ٰٟ­​-‏⁠﻿]/g, '').replace(/[«»]/g, '«').replace(/[(){}[\]]/g, '(')]
@@ -343,7 +348,8 @@ function redactChecked(doc: PdfDoc, bytes: Uint8Array, password: string | undefi
   // was: whatever is now read on its baseline, over its old place, holds all its letters (MuPDF may
   // read it split or in another order after the rewrite — that is not a change on the page).
   const isTarget = (l: StyledLine): boolean => targets.some((t) => t.box.every((v, i) => Math.abs(v - l.box[i]!) < 0.6))
-  const others = all.filter((l) => !isTarget(l) && visible(l.text).length > 0)
+  // Angled text that was held is checked letter by letter instead: MuPDF may join it into other lines.
+  const others = all.filter((l) => !isTarget(l) && visible(l.text).length > 0 && (l.horizontal || !around))
   const missingFrom = (l: StyledLine, after: StyledLine[]): number => {
     const there = after.filter((a) => Math.abs(a.baseline - l.baseline) < 1 && a.box[0] < l.box[2] + 1 && a.box[2] > l.box[0] - 1)
     return excess(count([l]), count(there))
@@ -376,19 +382,27 @@ function redactChecked(doc: PdfDoc, bytes: Uint8Array, password: string | undefi
   // Each band cut around other lines inside the edited one's span, then whole: a line read across a
   // masthead's gaps needs the cuts; a line whose own words were read as another line needs none.
   const attempts: Array<(t: StyledLine) => Box[]> = [...bands.map((band) => (t: StyledLine) => cutAround(band(t), t)), ...bands.map((band) => (t: StyledLine) => [band(t)])]
+  const wanted = new Set((around?.places ?? []).filter((n) => n !== null))
+  let places = new Map<number, Place>()
+  const remove = (attempt: (t: StyledLine) => Box[]): void => {
+    const removal = (): void => redact(doc, pageIndex, targets.flatMap(attempt), false)
+    if (around) places = holdAround(doc, pageIndex, wanted, removal)
+    else removal()
+  }
+  const slantedLost = (): boolean => !!around && !slantedKept(doc, pageIndex, around.letters)
   let best = { band: 0, lost: Infinity, left: Infinity, far: Infinity }
   for (const [i, attempt] of attempts.entries()) {
     if (i > 0) {
       free(doc)
       doc = openPdf(bytes, password)
     }
-    redact(doc, pageIndex, targets.flatMap(attempt), false)
+    remove(attempt)
     let lines = styledLines(doc, pageIndex)
     // Letters missing or moved: MuPDF may have thrown a block's following lines away (§58).
     if (lostOf(lines) > 0 && repairLeading(doc, pageIndex) > 0) lines = styledLines(doc, pageIndex)
     const lost = lostOf(lines)
     const left = excess(count(lines), expected)
-    if (lost === 0 && left === 0) return { doc, lost: 0, far: 0, left: 0 }
+    if (lost === 0 && left === 0) return { doc, lost: 0, far: 0, left: 0, slanted: slantedLost(), places }
     if (lost + left < best.lost + best.left || (lost + left === best.lost + best.left && lost < best.lost)) best = { band: i, lost, left, far: far(lines) }
   }
   // None was clean (letters of another line lie right under the edited one): the band with the
@@ -396,10 +410,18 @@ function redactChecked(doc: PdfDoc, bytes: Uint8Array, password: string | undefi
   if (best.band !== attempts.length - 1) {
     free(doc)
     doc = openPdf(bytes, password)
-    redact(doc, pageIndex, targets.flatMap(attempts[best.band]!), false)
+    remove(attempts[best.band]!)
     repairLeading(doc, pageIndex)
   }
-  return { doc, lost: best.lost, far: best.far, left: best.left }
+  return { doc, lost: best.lost, far: best.far, left: best.left, slanted: slantedLost(), places }
+}
+
+/** The removal with angled text held out of its reach; a page that cannot be followed is only removed from. */
+function holdAround(doc: PdfDoc, pageIndex: number, places: Set<number>, removal: () => void): Map<number, Place> {
+  const held = removeAround(doc, pageIndex, places, removal)
+  if (held) return held
+  removal()
+  return new Map()
 }
 
 interface Removal {
@@ -410,6 +432,10 @@ interface Removal {
   far: number
   /** Letters of the edited lines still on the page. */
   left: number
+  /** Text at an angle was not kept whole. */
+  slanted: boolean
+  /** Where new words go that belong under a watermark. */
+  places: Map<number, Place>
 }
 
 /** The removal moved or lost text away from the edit, or left the old words: the edit is refused. */
@@ -423,9 +449,13 @@ function unsafe(r: Removal): boolean {
  */
 const MAX_REGION_PIXELS = 24_000_000
 
-/** A page region drawn at `k` pixels per point, as RGB; empty when the region cannot be drawn. */
-function regionPixels(doc: PdfDoc, pageIndex: number, box: Box, k = 2): Uint8ClampedArray {
+/** How many pixels per point a page region is judged at. */
+const REGION_SCALE = 2
+
+/** A page region drawn at REGION_SCALE, as RGB, with where it starts and its width in pixels; null when it cannot be drawn. */
+function regionPixels(doc: PdfDoc, pageIndex: number, box: Box): { px: Uint8ClampedArray; x: number; y: number; width: number } | null {
   const page = doc.loadPage(pageIndex)
+  const k = REGION_SCALE
   try {
     // A line far larger than its page — text written at a size of thousands of points, which a
     // broken or hostile file can hold — asked MuPDF for gigabytes at once ("malloc failed", with
@@ -434,8 +464,8 @@ function regionPixels(doc: PdfDoc, pageIndex: number, box: Box, k = 2): Uint8Cla
     const bounds = page.getBounds() as Box
     const clipped: Box = [Math.max(box[0], bounds[0]), Math.max(box[1], bounds[1]), Math.min(box[2], bounds[2]), Math.min(box[3], bounds[3])]
     const bbox: Box = [Math.floor(clipped[0] * k), Math.floor(clipped[1] * k), Math.ceil(clipped[2] * k), Math.ceil(clipped[3] * k)]
-    if (bbox[2] <= bbox[0] || bbox[3] <= bbox[1]) return new Uint8ClampedArray(0)
-    if ((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > MAX_REGION_PIXELS) return new Uint8ClampedArray(0)
+    if (bbox[2] <= bbox[0] || bbox[3] <= bbox[1]) return null
+    if ((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > MAX_REGION_PIXELS) return null
     const pix = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, bbox, false)
     try {
       pix.clear(255)
@@ -446,7 +476,7 @@ function regionPixels(doc: PdfDoc, pageIndex: number, box: Box, k = 2): Uint8Cla
         dev.close()
         free(dev)
       }
-      return new Uint8ClampedArray(pix.getPixels())
+      return { px: new Uint8ClampedArray(pix.getPixels()), x: bbox[0], y: bbox[1], width: bbox[2] - bbox[0] }
     } finally {
       pix.destroy()
     }
@@ -461,14 +491,17 @@ function regionPixels(doc: PdfDoc, pageIndex: number, box: Box, k = 2): Uint8Cla
  * the words a reader sees are not that text: they are drawn as shapes, or are part of a scanned
  * picture under an invisible text layer (OCR) — removing the text and writing new words would
  * leave the old ones showing under them (a newspaper byline drawn as outlines).
+ *
+ * What lies under `over` is not judged: a watermark's letters, which stay on the page.
  */
-function inkKept(before: PdfDoc, after: PdfDoc, pageIndex: number, boxes: Box[]): number | null {
+function inkKept(before: PdfDoc, after: PdfDoc, pageIndex: number, boxes: Box[], over: Box[]): number | null {
   let inkBefore = 0
   let inkAfter = 0
   for (const box of boxes) {
-    const a = regionPixels(before, pageIndex, box)
-    const b = regionPixels(after, pageIndex, box)
-    if (!a.length || a.length !== b.length) continue
+    const region = regionPixels(before, pageIndex, box)
+    const a = region?.px
+    const b = regionPixels(after, pageIndex, box)?.px
+    if (!region || !a || !b || a.length !== b.length) continue
     // The background: the most common colour (quantised) once the text is removed — what lies
     // behind the letters. (Before, big bold letters can be the most common colour themselves:
     // white "THE AGE" over a photo on a magazine cover.)
@@ -483,8 +516,15 @@ function inkKept(before: PdfDoc, after: PdfDoc, pageIndex: number, boxes: Box[])
     // On a picture there is no plain background to tell letters from: not judged.
     if (bgCount < (b.length / 3) * 0.45) return null
     const bg = [((bgKey >> 8) & 15) * 16 + 8, ((bgKey >> 4) & 15) * 16 + 8, (bgKey & 15) * 16 + 8]
+    const hidden = over.filter((o) => o[0] < box[2] && o[2] > box[0] && o[1] < box[3] && o[3] > box[1])
+    const covered = (i: number): boolean => {
+      const x = (region.x + ((i / 3) % region.width)) / REGION_SCALE
+      const y = (region.y + Math.floor(i / 3 / region.width)) / REGION_SCALE
+      return hidden.some((o) => x >= o[0] && x <= o[2] && y >= o[1] && y <= o[3])
+    }
     const ink = (p: Uint8ClampedArray, i: number): boolean => Math.abs(p[i]! - bg[0]!) + Math.abs(p[i + 1]! - bg[1]!) + Math.abs(p[i + 2]! - bg[2]!) > 90
     for (let i = 0; i < a.length; i += 3) {
+      if (hidden.length > 0 && covered(i)) continue
       if (ink(a, i)) inkBefore++
       if (ink(b, i)) inkAfter++
     }
@@ -497,15 +537,20 @@ function inkKept(before: PdfDoc, after: PdfDoc, pageIndex: number, boxes: Box[])
 const DRAWN = 'Nothing was changed: these words are drawn as shapes, or are part of a picture (a scan), so they cannot be edited as text. To change them, erase them and add new text.'
 
 /** Refuses an edit whose removed text was not what the page shows (see inkKept). */
-function assertVisibleRemoved(bytes: Uint8Array, password: string | undefined, after: PdfDoc, pageIndex: number, lines: StyledLine[]): void {
+function assertVisibleRemoved(bytes: Uint8Array, password: string | undefined, after: PdfDoc, pageIndex: number, lines: StyledLine[], around: Around | null): void {
   if (!lines.length) return
   const before = openPdf(bytes, password)
   try {
-    const kept = inkKept(before, after, pageIndex, lines.map((l) => core(l, 0.2)))
+    const kept = inkKept(before, after, pageIndex, lines.map((l) => core(l, 0.2)), around?.letters.map((l) => l.box) ?? [])
     if (kept !== null && kept > 0.6) throw new PdfError('edit-unsafe', DRAWN)
   } finally {
     free(before)
   }
+}
+
+/** Refuses an edit that would take letters of a watermark, or put the new words over one that lay on top. */
+function crossedError(): PdfError {
+  return Object.assign(new PdfError('edit-unsafe', 'Nothing was changed: slanted text, such as a watermark, crosses this text, and changing it could lose some of its letters.'), { key: 'error.crossed' })
 }
 
 const UNSAFE = 'Nothing was changed: editing this paragraph would have moved other text on the page or left the old words under the new ones.'
@@ -691,14 +736,19 @@ export async function replaceText(bytes: Uint8Array, pageIndex: number, box: Box
     const plain = Object.values(changes.style ?? {}).every((v) => v === undefined) && !changes.dx && !changes.dy && changes.width === undefined && !changes.lineHeight && !restyled
     if (plain && text === p.text) return { bytes, dropped: 0, grew: false, unified: false }
     const kept = plain && text.trim() ? unchangedLines(p.lines.map((l) => l.text), text) : { head: 0, tail: 0, from: 0, to: text.length }
+    // A watermark that crosses the paragraph stays whole, and over the new words if it lay over the old.
+    const around = aroundSlanted(doc, pageIndex, all, [p.lines])
+    if (around?.stuck[0]) throw crossedError()
+    const place = around?.places[0] ?? null
     let font: EditResult['font']
     let dropped = 0
     let grew = false
     if (!text.trim()) {
-      const removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines)
+      const removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines, around)
       doc = removal.doc
+      if (removal.slanted) throw crossedError()
       if (unsafe(removal)) throw new PdfError('edit-unsafe', UNSAFE)
-      assertVisibleRemoved(bytes, password, doc, pageIndex, p.lines)
+      assertVisibleRemoved(bytes, password, doc, pageIndex, p.lines, around)
     }
     if (text.trim()) {
       const frame = pageFrame(doc, pageIndex)
@@ -804,7 +854,7 @@ export async function replaceText(bytes: Uint8Array, pageIndex: number, box: Box
       }
       // A line that is followed by kept lines was a full line: it stays justified.
       if (kept.tail > 0 && placed.length > 0) placed[placed.length - 1] = { ...placed[placed.length - 1]!, justify: true }
-      let removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines.slice(kept.head, lineCount - kept.tail))
+      let removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines.slice(kept.head, lineCount - kept.tail), around)
       doc = removal.doc
       // Removing only some lines of a text block can move the rest: MuPDF rewrites the block, and
       // where its lines follow one another with T* or ', it repositioned them with TD — which also
@@ -815,13 +865,14 @@ export async function replaceText(bytes: Uint8Array, pageIndex: number, box: Box
         doc = openPdf(bytes, password)
         Object.assign(kept, { head: 0, tail: 0, from: 0, to: text.length })
         placed = await fit(0, 0, bodyOf(0), mayGrow)
-        removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines)
+        removal = redactChecked(doc, bytes, password, pageIndex, all, p.lines, around)
         doc = removal.doc
       }
+      if (removal.slanted) throw crossedError()
       // Better no edit than a page with other text moved, lost or doubled (§58).
       if (unsafe(removal)) throw new PdfError('edit-unsafe', UNSAFE)
       // …or with the old words still showing under the new ones (§64).
-      assertVisibleRemoved(bytes, password, doc, pageIndex, p.lines.slice(kept.head, lineCount - kept.tail))
+      assertVisibleRemoved(bytes, password, doc, pageIndex, p.lines.slice(kept.head, lineCount - kept.tail), around)
       if (alignment === 'centre' && lineCount === 1 && changes.width === undefined) {
         const middle = (p.box[0] + p.box[2]) / 2
         const half = Math.min(middle, frame.width - middle) - 36
@@ -834,7 +885,7 @@ export async function replaceText(bytes: Uint8Array, pageIndex: number, box: Box
       dropped = setter.dropped
       if (font) font.kept = isStandardFamily(font.name) && !ts.substituted ? 'installed' : style.native && !ts.substituted && !style.family ? 'embedded' : ts.substituted || (!style.family && !style.embedded) ? 'similar' : style.family ? 'installed' : 'embedded'
       grew = changes.width === undefined && kept.head + placed.length + kept.tail > lineCount
-      placeOverlay(doc, new Uint8Array(await overlay.save()), [frame])
+      placeOverlay(doc, new Uint8Array(await overlay.save()), [frame], [place === null ? null : removal.places.get(place)!])
     }
     // Words in another style are kept when their styles could be read (§65); otherwise they now share the body's.
     return { bytes: saveBytes(doc), dropped, grew, unified: p.mixedStyles && text.trim().length > 0 && !runStyles, ...(font ? { font } : {}) }
@@ -977,8 +1028,22 @@ export interface FormatAllChange {
  * Formats all the text of some pages at once (docs/decisions.md §48): the same retyping the
  * text box does for one paragraph, for every paragraph — same words, same place and column,
  * a new typeface, size or colour. Each page is cleared and redrawn in one pass.
+ *
+ * A paragraph with letters the file does not map is left exactly as it is: they could only be
+ * removed, not written again. One such word is enough — an edit of the paragraph leaves the lines
+ * the person did not change alone, this would not. `skipped` says how many paragraphs that was.
+ *
+ * A watermark across the text stays whole, and over the new words if it lay over the old (slanted.ts).
+ * Where that cannot be done, the paragraphs it crosses are left too: `skipped` counts them, and
+ * `crossed` says how many of those they were.
  */
-export async function formatAllText(bytes: Uint8Array, pages: number[] | undefined, change: FormatAllChange, password?: string): Promise<{ bytes: Uint8Array; paragraphs: number; dropped: number; mixed: number }> {
+export async function formatAllText(
+  bytes: Uint8Array,
+  pages: number[] | undefined,
+  change: FormatAllChange,
+  password?: string,
+  run: { progress?: (fraction: number) => void; signal?: AbortSignal } = {}
+): Promise<{ bytes: Uint8Array; paragraphs: number; dropped: number; mixed: number; skipped: number; crossed: number }> {
   if (!change.kind && !change.family && !change.size && !change.scale && !change.colour) throw new PdfError('bad-arguments', 'Choose what to change first.')
   const doc = openPdf(bytes, password)
   try {
@@ -988,24 +1053,59 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
     let total = 0
     let dropped = 0
     let mixed = 0
-    for (const pageIndex of targets) {
-      const paras = paragraphs(styledLines(doc, pageIndex)).filter((p) => p.text.trim())
+    let skipped = 0
+    let crossed = 0
+    for (const [n, pageIndex] of targets.entries()) {
+      await stopPoint(run.signal)
+      run.progress?.(n / targets.length)
+      const lines = styledLines(doc, pageIndex)
+      const all = paragraphs(lines).filter((p) => p.text.trim())
+      let paras = readableOnly(all)
+      skipped += all.length - paras.length
+      const around = paras.length > 0 ? aroundSlanted(doc, pageIndex, lines, paras.map((p) => p.lines)) : null
+      const crossing = new Set(paras.filter((_, i) => around?.crossed[i]))
+      const placeOf = new Map(paras.map((p, i) => [p, around?.places[i] ?? null]))
+      const leave = (gone: (p: Paragraph, i: number) => boolean | undefined): void => {
+        const kept = paras.filter((p, i) => !gone(p, i))
+        skipped += paras.length - kept.length
+        crossed += paras.length - kept.length
+        paras = kept
+      }
+      leave((_, i) => around?.stuck[i])
       if (paras.length === 0) continue
       // Each paragraph keeps its own font unless a typeface was chosen (§56); found before removal prunes them.
       const keep = !change.kind && !change.family
-      const own = paras.map((p) => {
-        if (!keep) return {}
+      const own = new Map<Paragraph, Partial<TextStyle>>()
+      for (const p of keep ? paras : []) {
         const family = mainFamily(p)
         const installed = family ? installedFamily(family) : null
-        if (installed) return { family: installed }
-        const file = family ? ownFontFile(doc, pageIndex, family, p.style.bold, p.style.italic) : null
-        return file ? { embedded: file } : {}
-      })
-      redact(doc, pageIndex, paras.flatMap((p) => p.lines.map((l) => core(l))), false)
+        const file = !installed && family ? ownFontFile(doc, pageIndex, family, p.style.bold, p.style.italic) : null
+        own.set(p, installed ? { family: installed } : file ? { embedded: file } : {})
+      }
+      const remove = (): void => redact(doc, pageIndex, paras.flatMap((p) => p.lines.map((l) => core(l))), false)
+      let places = new Map<number, Place>()
+      if (around) {
+        const back = keepPage(doc, pageIndex)
+        places = holdAround(doc, pageIndex, new Set([...placeOf.values()].filter((n) => n !== null)), remove)
+        if (!slantedKept(doc, pageIndex, around.letters)) {
+          // The angled text did not come through whole: what it crosses is left as it was.
+          back()
+          leave((p) => crossing.has(p))
+          if (paras.length === 0) continue
+          places = new Map()
+          remove()
+        }
+      } else remove()
       const frame = pageFrame(doc, pageIndex)
       const overlay = await PDFDocument.create()
-      const sheet = overlay.addPage([frame.width, frame.height])
+      // One sheet on top of the page, and one for each place under a watermark.
+      const sheets = new Map<Place | null, PDFPage>()
       for (const [k, p] of paras.entries()) {
+        const place = places.get(placeOf.get(p) ?? 0) ?? null
+        const sheet = sheets.get(place) ?? overlay.addPage([frame.width, frame.height])
+        sheets.set(place, sheet)
+        await stopPoint(run.signal)
+        run.progress?.((n + k / paras.length) / targets.length)
         const size = change.size ?? Math.round(p.style.size * (change.scale ?? 1) * 2) / 2
         const style: TextStyle = {
           size,
@@ -1013,7 +1113,7 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
           bold: p.style.bold,
           italic: p.style.italic,
           kind: change.kind ?? p.style.kind,
-          ...(change.family ? { family: change.family } : own[k])
+          ...(change.family ? { family: change.family } : own.get(p))
         }
         const ts = new Typesetter(overlay, style)
         if (size !== p.style.size) p.pitch *= size / p.style.size
@@ -1023,13 +1123,25 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
         if (p.mixedStyles) mixed++
         total++
       }
-      placeOverlay(doc, new Uint8Array(await overlay.save()), [frame])
+      placeOverlay(doc, new Uint8Array(await overlay.save()), [...sheets].map(() => frame), [...sheets.keys()])
     }
-    if (total === 0) throw new PdfError('bad-arguments', 'There is no text on these pages to change.')
-    return { bytes: saveBytes(doc), paragraphs: total, dropped, mixed }
+    if (total === 0 && skipped === 0) throw new PdfError('bad-arguments', 'There is no text on these pages to change.')
+    return { bytes: total ? saveBytes(doc) : bytes, paragraphs: total, dropped, mixed, skipped, crossed }
   } finally {
     free(doc)
   }
+}
+
+/**
+ * The paragraphs that can be taken out and written again: those whose letters can all be read, and not
+ * set so tightly against unreadable ones that taking them out would take letters of those too.
+ */
+function readableOnly(all: Paragraph[]): Paragraph[] {
+  const broken = (p: Paragraph): boolean => p.text.includes(UNMAPPED) || p.lines.some((l) => l.text.includes(UNMAPPED))
+  const lost = all.filter(broken).flatMap((p) => p.lines.map((l) => l.box))
+  if (lost.length === 0) return all
+  const meets = (a: Box, b: Box): boolean => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+  return all.filter((p) => !broken(p) && !p.lines.some((l) => lost.some((b) => meets(core(l), b))))
 }
 
 /** The family most of a paragraph's letters are set in, as the PDF names it. */

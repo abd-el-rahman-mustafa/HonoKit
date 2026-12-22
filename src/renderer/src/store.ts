@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ApiError, ApplyResult, DocInfo, OpNote, Progress, Result, SearchHit, Settings, TextSelection, UpdateState } from '@shared/ipc'
+import type { ApiError, ApplyResult, DocInfo, OpNote, ParagraphInfo, Progress, Result, SearchHit, Settings, TextSelection, TextSpan, UpdateState } from '@shared/ipc'
 import type { OpInput } from '@shared/ops'
 import { fileKind, samePath, type OpenRequest } from '@shared/opening'
 import { errorKey, formatBytes, hasKey, translate, translateCount, type CountKey, type Key } from './i18n'
@@ -122,6 +122,23 @@ export interface TextEdit {
   selection?: { bold: boolean; italic: boolean; underline: boolean; colour: string; size: number } | null
 }
 
+/** What a text box edits: a paragraph, or new text at a point or in a drawn box. */
+export type TextTarget = { mode: 'edit'; para: ParagraphInfo } | { mode: 'new'; x: number; y: number; width?: number }
+
+/** A text box whose page went away before the document took its text: opened again as it was. */
+export interface HeldText {
+  page: number
+  target: TextTarget
+  text: string
+  spans: TextSpan[]
+  style: TextStyle
+  direction: TextEdit['direction']
+  lineHeight?: number
+  offset: { dx: number; dy: number }
+  /** The box's width when it was set by hand. */
+  width?: number
+}
+
 /** Changes the open text box (from its own bar or the Edit panel). */
 export function patchTextEdit(id: string, patch: Partial<TextEdit>): void {
   const current = get().docs[id]?.textEdit
@@ -187,6 +204,8 @@ export interface DocView {
   crop: { left: number; top: number; right: number; bottom: number } | null
   /** The text box being edited, shared with the Edit panel's FORMAT TEXT section. */
   textEdit: TextEdit | null
+  /** Typing the document refused after its box was gone: the page opens it again. */
+  heldText: HeldText | null
   /** The picture selected in Edit, shared with the panel's ADJUST OBJECTS section. */
   pictureSel: { page: number; box: [number, number, number, number] } | null
   /** The piece of markup selected on a page (from the page or the Comments panel). */
@@ -357,13 +376,13 @@ function noteText(note: OpNote | undefined): string | null {
 
 /** Runs `work` with the busy overlay up; any failure becomes a toast. Returns undefined on failure. */
 /**
- * Form fields still being typed in (decisions §82). Their text is committed before
+ * Form fields and text boxes still being typed in (decisions §82). Their text is committed before
  * anything reads or changes the document — Save, Print, Export, Share, Extract, Split, the tools —
- * so a Ctrl+S pressed while typing saves the typed text. FormLayer registers each field's commit.
+ * so a Ctrl+S pressed while typing saves the typed text. FormLayer and EditLayer register the commits.
  */
 export const typing = new PendingTyping()
 
-/** Commits what is being typed in any document's form fields; false when a field refused it. */
+/** Commits what is being typed in any document's form fields and text boxes; false when one was refused. */
 export async function commitTyping(id?: string): Promise<boolean> {
   let ok = true
   for (const docId of id ? [id] : Object.keys(get().docs)) if (typing.has(docId)) ok = (await typing.commit(docId)) && ok
@@ -415,6 +434,7 @@ function putDoc(info: DocInfo, activate = true, reading = true): void {
           selection: null,
           markSel: null,
           textEdit: null,
+          heldText: null,
           crop: null,
           redact: null,
           forms: null,
@@ -487,7 +507,12 @@ export async function initialise(): Promise<void> {
   typing.onChange(reportUnsaved)
   window.api.onConfirmQuit(async () => {
     const dirty = await beforeWindowCloses(get().order, typing, (id) => !!get().docs[id]?.info.dirty)
-    if (dirty === null) return
+    if (dirty === null) {
+      // The document that refused its typing comes to the front, with the words still in their box.
+      const held = get().order.find((id) => typing.has(id))
+      if (held) set({ active: held, tool: null })
+      return
+    }
     if (dirty.length === 0) void window.api.quit()
     else set({ dialog: { kind: 'unsaved', docIds: dirty, quitting: true } })
   })
@@ -760,7 +785,8 @@ export async function closeDoc(id: string, force = false): Promise<void> {
     return
   }
   // Text still being typed in a form field is unsaved work too: committed, so closing asks (§82).
-  if (!force) await commitTyping(id)
+  // Typing the document refuses stays in its box, and the document stays open.
+  if (!force && !(await commitTyping(id))) return
   const view = get().docs[id]
   if (!view) return
   if (view.info.dirty && !force) {
@@ -807,6 +833,8 @@ export function saveWillCopy(id: string): boolean {
  * Acrobat does. A new document, or Save as…, asks where.
  */
 export async function save(id: string, as = false): Promise<boolean> {
+  // Typing the document refuses (the reason is shown): nothing is saved without it unnoticed.
+  if (!(await commitTyping(id))) return false
   if (!get().docs[id] || !(await marksChecked(id, 'save'))) return false
   const view = get().docs[id]
   if (!view) return false
@@ -874,7 +902,7 @@ export async function apply(id: string, op: OpInput, label: string): Promise<App
     toast('info', t('job.wait'))
     return undefined
   }
-  if (op.op !== 'fillForm') await commitTyping(id)
+  if (op.op !== 'fillForm' && !(await commitTyping(id))) return undefined
   const run = async (): Promise<Result<ApplyResult>> => window.api.apply(id, op)
   const job = (on: boolean): void =>
     set((s) => {
@@ -953,11 +981,13 @@ export function stopJob(id: string): void {
 }
 
 export async function undo(id: string): Promise<void> {
+  if (!(await commitTyping(id))) return
   const info = await busy(t('undo'), async () => unwrap(await window.api.undo(id)))
   if (info) putDoc(info, false)
 }
 
 export async function redo(id: string): Promise<void> {
+  if (!(await commitTyping(id))) return
   const info = await busy(t('redo'), async () => unwrap(await window.api.redo(id)))
   if (info) putDoc(info, false)
 }

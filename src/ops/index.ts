@@ -251,7 +251,7 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return { bytes: r.bytes, note: r.pages === 0 ? { key: 'note.ocrNothing' } : { key: 'note.ocr', values: { pages: r.pages, lines: r.lines, skipped: r.skipped } } }
     }
     case 'replaceAll': {
-      const r = await replaceInText(bytes, op.find, op.replace, { matchCase: op.matchCase, wholeWords: op.wholeWords }, { ...(op.pages ? { pages: op.pages } : {}), ...(op.only ? { only: op.only } : {}) }, password, (f) => progress?.(f, op.op))
+      const r = await replaceInText(bytes, op.find, op.replace, { matchCase: op.matchCase, wholeWords: op.wholeWords }, { ...(op.pages ? { pages: op.pages } : {}), ...(op.only ? { only: op.only } : {}) }, password, (f) => progress?.(f, op.op), signal)
       const values = { count: r.replaced, paragraphs: r.paragraphs, skipped: r.skipped.length, unified: r.unified }
       if (!r.replaced && !r.skipped.length) throw new PdfError('bad-arguments', `"${op.find}" was not found.`)
       if (!r.replaced) {
@@ -273,7 +273,12 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return { bytes: r.bytes, note: { key: 'note.replaced', values } }
     }
     case 'formatText': {
-      const r = await formatAllText(bytes, op.pages, { ...(op.kind ? { kind: op.kind } : {}), ...(op.family ? { family: op.family } : {}), ...(op.size ? { size: op.size } : {}), ...(op.scale ? { scale: op.scale } : {}), ...(op.colour ? { colour: rgbOf(op.colour) } : {}) }, password)
+      const r = await formatAllText(bytes, op.pages, { ...(op.kind ? { kind: op.kind } : {}), ...(op.family ? { family: op.family } : {}), ...(op.size ? { size: op.size } : {}), ...(op.scale ? { scale: op.scale } : {}), ...(op.colour ? { colour: rgbOf(op.colour) } : {}) }, password, { progress: (f) => progress?.(f, op.op), ...(signal ? { signal } : {}) })
+      const values = { count: r.paragraphs, skipped: r.skipped, dropped: r.dropped }
+      if (!r.paragraphs && r.crossed === r.skipped) throw withKey(new PdfError('edit-unsafe', 'Nothing was changed: slanted text, such as a watermark, crosses this text, and changing it could lose some of its letters.'), 'error.crossed')
+      if (!r.paragraphs) throw withKey(new PdfError('unsupported', 'Nothing was changed: the letters of this text cannot be read from the file. Recognize text (OCR) first.'), 'error.formatUnreadable')
+      // Text left as it was is always said, with the characters left out when there were any.
+      if (r.skipped) return { bytes: r.bytes, note: { key: r.dropped ? 'note.formattedSomeDropped' : 'note.formattedSome', values } }
       return { bytes: r.bytes, note: r.dropped > 0 ? { key: 'note.droppedCharacters', values: { count: r.dropped } } : { key: 'note.formatted', values: { count: r.paragraphs } } }
     }
     case 'fillForm':

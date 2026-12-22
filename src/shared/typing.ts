@@ -77,3 +77,86 @@ export async function beforeWindowCloses(ids: readonly string[], typing: Pending
   if (!ok) return null
   return ids.filter((id) => dirty(id))
 }
+
+/** What a text box does when its text was taken into the document, or refused. */
+export interface BoxOutcome {
+  accepted: () => void
+  /** The document did not take the text: the box keeps it, and must stay (or come back) on the page. */
+  refused: () => void
+}
+
+/**
+ * The typing of one text box on a page (an edited paragraph, or new text). It is committed by
+ * clicking outside, Ctrl+Enter, scrolling away or leaving the page, or by whatever commits the
+ * document's typing (Save, closing); whichever comes first, it is applied once. The box closes only
+ * when the document took the text: an edit that was refused leaves the words in the box, still
+ * counted as unsaved.
+ */
+export class TextBoxTyping {
+  private running: Promise<boolean> | null = null
+  private closed = false
+
+  constructor(
+    private readonly typing: PendingTyping,
+    private readonly docId: string,
+    private readonly field = 'text-box'
+  ) {}
+
+  get busy(): boolean {
+    return this.running !== null
+  }
+
+  get done(): boolean {
+    return this.closed
+  }
+
+  /** Registers the box while it holds something the document does not (null: it holds nothing new). */
+  track(commit: (() => Promise<boolean>) | null): void {
+    if (this.closed || this.running) return
+    this.typing.set(this.docId, this.field, commit)
+  }
+
+  /**
+   * Applies what the box holds (`work`; null when nothing was changed). `work` gives undefined or
+   * false when the document refused it. False: refused, and `retry` is what the next commit runs.
+   */
+  commit(work: (() => Promise<unknown>) | null, retry: () => Promise<boolean>, outcome: BoxOutcome): Promise<boolean> {
+    if (this.closed) return Promise.resolve(true)
+    if (this.running) return this.running
+    // Not registered while the work starts: applying a change first commits the document's typing,
+    // and must not wait for itself.
+    this.typing.set(this.docId, this.field, null)
+    if (!work) {
+      this.closed = true
+      outcome.accepted()
+      return Promise.resolve(true)
+    }
+    const running = work()
+      .then(
+        (r) => r !== undefined && r !== false,
+        () => false
+      )
+      .then((ok) => {
+        this.running = null
+        if (ok) {
+          this.closed = true
+          this.typing.set(this.docId, this.field, null)
+          outcome.accepted()
+        } else if (!this.closed) {
+          this.typing.set(this.docId, this.field, retry)
+          outcome.refused()
+        }
+        return ok
+      })
+    this.running = running
+    // Save or closing, meanwhile, wait for this change instead of going on without it.
+    this.typing.set(this.docId, this.field, () => running)
+    return running
+  }
+
+  /** The text is given up (Esc, Cancel, or its document was closed). */
+  drop(): void {
+    this.closed = true
+    this.typing.set(this.docId, this.field, null)
+  }
+}

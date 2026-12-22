@@ -680,7 +680,7 @@ export function Dialogs() {
 export function Toasts() {
   const toasts = useStore((s) => s.toasts)
   return (
-    <div className="pointer-events-none fixed bottom-10 end-4 z-40 flex w-[380px] flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-10 end-4 z-40 flex w-[380px] flex-col gap-2" data-toasts="">
       {toasts.map((toast) => {
         const Icon = toast.kind === 'error' ? XCircle : toast.kind === 'success' ? CheckCircle2 : Info
         return (
