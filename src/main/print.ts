@@ -68,7 +68,7 @@ ${options.grayscale ? 'img { filter: grayscale(1) }' : ''}
       await win.loadFile(page)
       // A check run (smoke mode) lays the job out the same way but writes it to a file: nothing is printed.
       if (toFile) {
-        await writeStaged(toFile, await win.webContents.printToPDF({ landscape, printBackground: true, margins: { marginType: 'none' }, ...(options.paper !== 'default' ? { pageSize: options.paper } : {}) }))
+        await writeStaged(toFile, await win.webContents.printToPDF({ landscape, printBackground: true, margins: { top: 0, bottom: 0, left: 0, right: 0 }, ...(options.paper !== 'default' ? { pageSize: options.paper } : {}) }))
         return
       }
       await new Promise<void>((resolve, reject) => {

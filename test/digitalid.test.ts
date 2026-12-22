@@ -103,6 +103,12 @@ describe('digital IDs are hardened', () => {
     expect(() => loadDigitalId(encode(pfx), password)).toThrow(/rounds/)
   })
 
+  it('an ID with more rounds than the library allows by itself, but within the budget, opens', () => {
+    const id = loadDigitalId(createDigitalId('Test', '', '', password, 1), password)
+    const many = forge.pkcs12.toPkcs12Asn1(id.privateKey, [id.cert], password, { algorithm: '3des', count: 1_000_001, useMac: false })
+    expect(loadDigitalId(encode(many), password).cert.serialNumber).toBe(id.cert.serialNumber)
+  })
+
   it('a wrong password is still reported as such', () => {
     const p12 = createDigitalId('Test', '', '', password, 1)
     expect(() => loadDigitalId(p12, 'not-it-123')).toThrow(/password/)

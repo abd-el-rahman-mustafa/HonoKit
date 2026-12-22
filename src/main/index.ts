@@ -11,6 +11,7 @@ import { openRequests, PICTURE_EXTENSIONS, sortPictures, type OpenRequest } from
 import { AnimateSchema, DestinationSchema, DetectSchema, ImageJobSchema, OutputSchema, type Destination, type ImageRunResult } from '@shared/imageOps'
 import { addRecent, forgetRecent, getSettings, MAX_SIGNATURES, PlaceSchema, SignatureSchema, updateSettings } from './settings'
 import { detectedPlaces, exists, listFolder } from './places'
+import { pickOpen } from './opendialog'
 import { carryOverPreviousData } from './previous'
 import { CONVERTIBLE, fileToPdf, officeApps, type Method } from './create'
 import { cleanShareFolder, copyFileToClipboard, emailWithAttachment, ensureShareFolder, mailApp, showShareSheet } from './share'
@@ -441,7 +442,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     const only = z.enum(['word', 'excel', 'powerpoint']).optional().parse(kind)
     const name = only === 'word' ? 'Word' : only === 'excel' ? 'Excel' : only === 'powerpoint' ? 'PowerPoint' : null
     const filters = name ? [all.find((f) => f.name === name)!, ...all.filter((f) => f.name !== name)] : all
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile', 'multiSelections'], filters })
+    const r = await pickOpen(window!, { properties: ['openFile', 'multiSelections'], filters })
     return r.canceled ? [] : r.filePaths
   },
   pickExportPath: async (suggested, format) => {
@@ -521,7 +522,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     return names.filter((n) => n.toLowerCase().endsWith('.pdf')).map((n) => join(dir, n))
   },
   pickDigitalId: async () => {
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile'], filters: [{ name: 'Digital ID', extensions: ['pfx', 'p12'] }] })
+    const r = await pickOpen(window!, { properties: ['openFile'], filters: [{ name: 'Digital ID', extensions: ['pfx', 'p12'] }] })
     const path = r.canceled ? undefined : r.filePaths[0]
     if (path) updateSettings({ digitalId: path })
     return path ?? null
@@ -554,7 +555,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     await worker.call('compareClose', z.string().uuid().parse(token))
   },
   pickTextFile: async () => {
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile'], filters: [{ name: 'Text', extensions: ['txt', 'md', 'csv', 'text'] }] })
+    const r = await pickOpen(window!, { properties: ['openFile'], filters: [{ name: 'Text', extensions: ['txt', 'md', 'csv', 'text'] }] })
     const file = r.canceled ? undefined : r.filePaths[0]
     if (!file) return null
     if (statSync(file).size > 20 * 1024 * 1024) return null
@@ -565,7 +566,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
   newFromTemplate: (path, name) => worker.call('openCopy', pdfPath.parse(path), z.string().min(1).max(200).parse(name)),
   templates: () => listTemplates(),
   addTemplates: async () => {
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }] })
+    const r = await pickOpen(window!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }] })
     if (!r.canceled) {
       await mkdir(templatesFolder(), { recursive: true })
       for (const file of r.filePaths) {
@@ -636,14 +637,14 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     worker.call('exportImages', id.parse(docId), pages.nullable().parse(list), z.enum(['png', 'jpeg']).parse(format), z.number().min(36).max(600).parse(dpi), folder.parse(target)),
 
   pickPdfs: async (multiple) => {
-    const r = await dialog.showOpenDialog(window!, { properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'], filters: [{ name: 'PDF', extensions: ['pdf'] }] })
+    const r = await pickOpen(window!, { properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'], filters: [{ name: 'PDF', extensions: ['pdf'] }] })
     return r.canceled ? [] : r.filePaths
   },
   // Open… (Ctrl+O, the title bar, Home): PDFs and pictures together; each opens in its viewer (§75).
   pickOpenable: async () => {
     const pdf = ['pdf']
     const pictures = PICTURE_EXTENSIONS.slice()
-    const r = await dialog.showOpenDialog(window!, {
+    const r = await pickOpen(window!, {
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: 'PDFs and pictures', extensions: [...pdf, ...pictures] }, { name: 'PDF', extensions: pdf }, { name: 'Pictures', extensions: pictures }]
     })
@@ -652,12 +653,12 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
   pickImages: async (pdf) => {
     const pictures = [...IMAGE_EXTENSIONS].map((e) => e.slice(1))
     const filters = pdf === true ? [{ name: 'Pictures and PDFs', extensions: [...pictures, 'pdf'] }, { name: 'Pictures', extensions: pictures }, { name: 'PDF', extensions: ['pdf'] }] : [{ name: 'Pictures', extensions: pictures }]
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile', 'multiSelections'], filters })
+    const r = await pickOpen(window!, { properties: ['openFile', 'multiSelections'], filters })
     return r.canceled ? [] : r.filePaths
   },
   pickAnyImages: async () => {
     const extensions = [...ANY_IMAGE_EXTENSIONS].map((e) => e.slice(1))
-    const r = await dialog.showOpenDialog(window!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Pictures', extensions }, { name: '*', extensions: ['*'] }] })
+    const r = await pickOpen(window!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Pictures', extensions }, { name: '*', extensions: ['*'] }] })
     return r.canceled ? [] : r.filePaths.filter((p) => ANY_IMAGE_EXTENSIONS.has(extname(p).toLowerCase()))
   },
   pickSavePath: async (suggested) => {
@@ -667,7 +668,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     return extname(r.filePath).toLowerCase() === '.pdf' ? r.filePath : `${r.filePath}.pdf`
   },
   pickFolder: async () => {
-    const r = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] })
+    const r = await pickOpen(window!, { properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
   },
   showInFolder: (path) => shell.showItemInFolder(z.string().parse(path)),
