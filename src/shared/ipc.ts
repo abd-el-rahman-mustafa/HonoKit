@@ -354,6 +354,8 @@ export interface Settings {
   saveMode: 'copy' | 'replace'
   /** Where copies go: '' = next to the original; otherwise this folder. */
   saveFolder: string
+  /** The folder the Open window last used (§142). */
+  openFolder?: string
   /** The name written on comments and marks (Acrobat's Identity); '' = the Windows user name. */
   authorName: string
   /** Folders the person linked: a cloud drive's synced folder, a network share, any folder. */

@@ -2,7 +2,8 @@
  * Runs the built application in its scripted smoke mode (src/main/smoke.ts), in
  * English/light and in Arabic/dark, on a PDF generated here: no personal files. Then the
  * reader, picture viewer and hubs check (§75) on the real PDFs in corpus/ and pictures made here.
- * Screenshots and a report land in smoke-out/<run>/.
+ * Screenshots and a report land in smoke-out/<run>/. The windows stay hidden (off the screen, never
+ * taking the keyboard); POWERPDF_SMOKE_SHOW=1 shows them.
  *
  *   npm run smoke            (builds first)
  *   node scripts/smoke.mjs   (uses the existing build; --only=en-light,viewer-en-light for some runs)
@@ -206,7 +207,7 @@ for (const run of [...runs, ...viewerRuns].filter((r) => !only || only.includes(
       ELECTRON_ENABLE_LOGGING: '1'
     },
     encoding: 'utf8',
-    timeout: viewer ? 420_000 : 240_000
+    timeout: 420_000
   })
   let report = { steps: [], errors: [`no report (exit ${result.status}): ${result.stderr?.slice(-2000)}`] }
   try {

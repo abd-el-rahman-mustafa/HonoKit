@@ -248,4 +248,4 @@ linux:
       arch: [x64]
 
 deb:
-  maintainer: HonoKit <abd-el-rahman-mustafa@users.noreply.github.com>
+  maintainer: aamus <abd-el-rahman-mustafa@users.noreply.github.com>

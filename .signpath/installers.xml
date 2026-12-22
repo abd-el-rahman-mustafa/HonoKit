@@ -6,12 +6,12 @@
   <zip-file>
     <pe-file path="HonoKit-Setup-*.exe"
              product-name="HonoKit" product-version="${version}"
-             company-name="HonoKit contributors">
+             company-name="aamus">
       <authenticode-sign />
     </pe-file>
     <pe-file path="HonoKit-*-portable.exe"
              product-name="HonoKit" product-version="${version}"
-             company-name="HonoKit contributors">
+             company-name="aamus">
       <authenticode-sign />
     </pe-file>
   </zip-file>

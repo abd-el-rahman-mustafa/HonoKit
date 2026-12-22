@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import JSZip from 'jszip'
 import fontkit from '@pdf-lib/fontkit'
 import { PDFDocument } from 'pdf-lib'
@@ -11,6 +11,7 @@ import { withEmbedSetting } from '@engine/office/docx'
 import { fontsFor, installedFamily, useKeptFonts } from '@engine/office/fonts'
 import { drawnPairs, keepFonts, replayed, seacOf, seeArabic, slantedName, type ArabicSeen, type KeptFont, type Shown } from '@engine/office/keepfonts'
 import { eotOf, writeTrueType, type PathCommand } from '@engine/office/truetype'
+import { systemFonts } from '@engine/systemFonts'
 import { readTables, sfnt, W } from '@engine/webfont'
 
 /**
@@ -35,6 +36,12 @@ async function mixedPdf(): Promise<Uint8Array> {
 const plex = (): ReturnType<typeof fontkit.create> => fontkit.create(readFileSync(join(__dirname, '..', 'resources', 'fonts', 'IBMPlexSansArabic-Regular.ttf')))
 
 describe('Keep original fonts', () => {
+  // A font installed on this PC is named, not embedded: the test page's own two count as not installed.
+  beforeAll(() => {
+    const fonts = systemFonts()
+    for (const [key, f] of [...fonts]) if (/^(IBM Plex Sans Arabic|Noto Sans)\b/i.test(f.family)) fonts.delete(key)
+  })
+
   it('rebuilds an Arabic subset whose letters join as the PDF drew them', async () => {
     const kept = keepFonts(openPdf(await mixedPdf()), [0])
     const arabic = [...kept.values()].find((k) => k.arabic)!

@@ -149,7 +149,7 @@ async function printHtml(source: { file: string } | { html: string }): Promise<U
   try {
     if ('file' in source) await win.loadFile(source.file)
     else await win.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(source.html, 'utf8').toString('base64')}`)
-    const pdf = await win.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { marginType: 'custom', top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } })
+    const pdf = await win.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } })
     return new Uint8Array(pdf)
   } finally {
     win.destroy()
@@ -220,7 +220,7 @@ export async function pptxToPdf(path: string): Promise<{ bytes: Uint8Array; note
     const win = new BrowserWindow({ show: false, webPreferences: { session: offline, sandbox: true, javascript: false, offscreen: false } })
     try {
       await win.loadFile(page)
-      const pdf = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: { width: deck.width / 72, height: deck.height / 72 }, margins: { marginType: 'none' } })
+      const pdf = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: { width: deck.width / 72, height: deck.height / 72 }, margins: { top: 0, bottom: 0, left: 0, right: 0 } })
       return { bytes: new Uint8Array(pdf), notes }
     } finally {
       win.destroy()

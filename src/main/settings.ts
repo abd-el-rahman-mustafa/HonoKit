@@ -34,6 +34,7 @@ const SettingsSchema = z.object({
   singleKeys: z.boolean().catch(false),
   saveMode: z.enum(['copy', 'replace']).catch('copy'),
   saveFolder: z.string().max(4000).catch(''),
+  openFolder: z.string().max(4000).optional().catch(undefined),
   authorName: z.string().max(120).catch(''),
   places: z.array(PlaceSchema).max(30).catch([]),
   defaultZoom: z.enum(['width', 'page', '100']).catch('width'),

@@ -97,7 +97,9 @@ type Derive = (...args: unknown[]) => unknown
 /**
  * Runs `work` with the library's three key-derivation entry points charged against one budget
  * of rounds: PKCS#12's own (keys, certificates and the MAC) and PBKDF2 (PBES2 keys). They are
- * called by name through their modules, so the budget sees every count the file carries.
+ * called by name through their modules, so the budget sees every count the file carries. The
+ * library's own limit (a million for each count, since 1.4.5) steps aside meanwhile: it would refuse
+ * IDs this budget allows, and the person would be told their password is wrong.
  */
 function withRoundsBudget<T>(work: () => T): T {
   let left = MAX_ID_ROUNDS
@@ -108,9 +110,9 @@ function withRoundsBudget<T>(work: () => T): T {
   }
   const pkcs5 = forge.pkcs5 as unknown as { pbkdf2: Derive }
   // The PBE module is not in the typings; it is the one pkcs12 derives its keys through.
-  const pbe = (forge as unknown as { pbe: { generatePkcs12Key: Derive } }).pbe
+  const pbe = (forge as unknown as { pbe: { generatePkcs12Key: Derive; maxIterations: number } }).pbe
   const p12 = forge.pkcs12 as unknown as { generateKey: Derive }
-  const was = { pbkdf2: pkcs5.pbkdf2, pkcs12: pbe.generatePkcs12Key, mac: p12.generateKey }
+  const was = { pbkdf2: pkcs5.pbkdf2, pkcs12: pbe.generatePkcs12Key, mac: p12.generateKey, limit: pbe.maxIterations }
   // pbkdf2(password, salt, iterations, …); generatePkcs12Key(password, salt, id, iterations, …).
   pkcs5.pbkdf2 = (...args) => {
     charge(args[2])
@@ -121,12 +123,14 @@ function withRoundsBudget<T>(work: () => T): T {
     return was.pkcs12(...args)
   }
   p12.generateKey = pbe.generatePkcs12Key
+  pbe.maxIterations = Infinity
   try {
     return work()
   } finally {
     pkcs5.pbkdf2 = was.pbkdf2
     pbe.generatePkcs12Key = was.pkcs12
     p12.generateKey = was.mac
+    pbe.maxIterations = was.limit
   }
 }
 
