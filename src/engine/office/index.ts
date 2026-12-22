@@ -10,7 +10,7 @@ import { keepFonts } from './keepfonts'
 import type { DocModel } from './model'
 import { writeMarkdown, writePlainText } from './plain'
 import { writePptx } from './pptx'
-import { writeXlsx, type XlsxMode } from './xlsx'
+import { sheetLines, writeXlsx, type XlsxMode } from './xlsx'
 
 /**
  * PDF → Word, PowerPoint, Markdown and text (docs/decisions.md §49,
@@ -83,6 +83,8 @@ function fontSamples(model: DocModel): Array<{ runs: StyleRun[]; width: number }
   return paragraphs.flatMap((b) => (b.alignment === 'justify' ? b.lines.slice(-1) : b.lines).map((l) => ({ runs: l.runs, width: l.box[2] - l.box[0] })))
 }
 
+const nothingFound = (): PdfError => new PdfError('unsupported', 'No text or pictures were found. A scanned PDF needs text recognition (OCR) first.')
+
 /** A page as a picture (the deck's contents slide): JPEG, about 1400 pixels on its long side. */
 function coverOf(bytes: Uint8Array, index: number, password?: string): { data: Uint8Array; width: number; height: number } | null {
   const doc = openPdf(bytes, password)
@@ -115,18 +117,8 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
   const keeping = !!options.keepFonts && (options.format === 'docx' || (options.format === 'pptx' && !deck))
   const buildOptions: BuildOptions = { ...options, keepFonts: keeping, removeTatweel, art, figures: !art && (options.format === 'docx' || options.format === 'md' || deck) }
   // Excel leaves such lines out (a sheet is for data, §68): nothing to read there.
-  const { model, read } = options.readUnreadable && options.format !== 'xlsx' ? await modelRead(bytes, buildOptions, password, run) : { model: modelOf(bytes, buildOptions, password), read: 0 }
-  if (options.format === 'xlsx') {
-    const doc = openPdf(bytes, password)
-    try {
-      const pages = options.pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)
-      const tables = model.pages.flatMap((p) => p.blocks).filter((b) => b.kind === 'table').length
-      if ((options.sheets ?? 'page') === 'tables' && tables === 0) throw new PdfError('unsupported', 'No ruled tables were found. Choose "A sheet for each page" instead.')
-      return { bytes: await writeXlsx(doc, model, pages, options.sheets ?? 'page'), extra: [], pages: model.pages.length, paragraphs: 0, tables, pictures: 0, read: 0 }
-    } finally {
-      free(doc)
-    }
-  }
+  if (options.format === 'xlsx') return workbook(bytes, { ...options, ...buildOptions }, password)
+  const { model, read } = options.readUnreadable ? await modelRead(bytes, buildOptions, password, run) : { model: modelOf(bytes, buildOptions, password), read: 0 }
   const blocks = model.pages.flatMap((p) => p.blocks)
   const stats = {
     pages: model.pages.length,
@@ -140,7 +132,7 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
   }
   const shapes = model.pages.reduce((n, p) => n + p.drawn.length, 0)
   if (stats.paragraphs + stats.tables + stats.pictures + shapes === 0) {
-    throw new PdfError('unsupported', 'No text or pictures were found. A scanned PDF needs text recognition (OCR) first.')
+    throw nothingFound()
   }
   if (options.format === 'docx' || (options.format === 'pptx' && !deck)) learnFallbacks(fontSamples(model))
   if (keeping) {
@@ -159,6 +151,23 @@ export async function exportOffice(bytes: Uint8Array, options: ExportOptions, pa
     return await written(bytes, options, model, stats, layout, deck, password)
   } finally {
     useKeptFonts(null)
+  }
+}
+
+/** Excel: a sheet for each page, or for each ruled table (xlsx.ts). */
+async function workbook(bytes: Uint8Array, options: ExportOptions, password?: string): Promise<ExportResult> {
+  const doc = openPdf(bytes, password)
+  try {
+    const pageLines = pageLinesOf(doc, { ...options, glyphs: true })
+    // Only text goes into cells: pages that are pictures would give empty sheets, and hold no tables to find.
+    if (!pageLines.some((pl) => sheetLines(pl).length > 0)) throw nothingFound()
+    const model = buildModel(doc, options, pageLines)
+    const tables = model.pages.flatMap((p) => p.blocks).filter((b) => b.kind === 'table').length
+    const sheets = options.sheets ?? 'page'
+    if (sheets === 'tables' && tables === 0) throw new PdfError('unsupported', 'No ruled tables were found. Choose "A sheet for each page" instead.')
+    return { bytes: await writeXlsx(model, pageLines, sheets, options), extra: [], pages: model.pages.length, paragraphs: 0, tables, pictures: 0, read: 0 }
+  } finally {
+    free(doc)
   }
 }
 

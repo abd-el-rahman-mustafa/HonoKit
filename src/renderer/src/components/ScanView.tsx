@@ -201,7 +201,8 @@ export function ScanView({ goal }: { goal: ScanGoal }) {
     const name = useStore.getState().docs[id]?.info.name ?? 'Scan.pdf'
     const path = await window.api.pickExportPath(name, office)
     if (!path) return
-    const r = await runBusy(t('convert.working'), () => window.api.exportOffice(id, { format: office, pages: null, pageBreaks: true, removeTatweel: true, digits: 'keep', sheets: 'tables' }, path))
+    // Excel: a sheet for each picture. A photo has no ruled tables to find: its rules are part of the picture.
+    const r = await runBusy(t('convert.working'), () => window.api.exportOffice(id, { format: office, pages: null, pageBreaks: true, removeTatweel: true, digits: 'keep', sheets: 'page' }, path))
     if (!r) return
     void window.api.openConverted(r.path)
     toast('success', t('scan.saved', { name: r.path.split(/[\\/]/).pop() ?? r.path }), { label: t('showInFolder'), run: () => void window.api.showInFolder(r.path) })
