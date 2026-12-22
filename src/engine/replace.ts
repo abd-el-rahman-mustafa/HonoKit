@@ -3,7 +3,7 @@ import { replaceText, type Box } from './edit'
 import { free, openPdf } from './mupdf'
 import { paragraphs, styledLines, type Paragraph } from './paragraphs'
 import { stopPoint } from './stop'
-import { matchUnits, type MatchOptions } from './text'
+import { extractText, matchUnits, type MatchOptions } from './text'
 
 /**
  * Find & Replace in a document's text (docs/decisions.md §64), as Foxit's Search & Replace and
@@ -82,6 +82,42 @@ function applySpans(text: string, found: Array<[number, number]>, replacement: s
   return out + text.slice(at)
 }
 
+/** An Arabic-Indic or Persian number with the marks inside it. */
+const NUMBER = /[٠-٩۰-۹]+(?:[.,:/٫٬،][٠-٩۰-۹]+)*/g
+const reversed = (s: string): string => [...s].reverse().join('')
+
+/**
+ * A line of a paragraph with its Arabic-Indic numbers as the page shows them. Paragraphs keep
+ * MuPDF's order, "٦٢٠٢" for the page's "٢٠٢٦" (numbers.ts), and Find shows the page's: without this,
+ * replacing "٢١" would change the "١٢" on the page. `page` is the page's text as Find reads it.
+ */
+function asShown(line: string, page: string): string {
+  return line.replace(NUMBER, (n) => {
+    const whole = reversed(n)
+    const each = n.replace(/[٠-٩۰-۹]+/g, reversed)
+    return [whole, each, n].find((t) => page.includes(t)) ?? n
+  })
+}
+
+/**
+ * The paragraph's text with `spans` (in its text as shown) replaced. A line without a replacement
+ * goes back exactly as it was, so the edit leaves it alone. In a line that is set again, numbers
+ * are turned round, because the edit draws an Arabic-Indic number from its last digit to its
+ * first (edit.ts, Typesetter.pieces): when that is corrected there, `reversed` goes from here.
+ */
+function rewritten(p: Paragraph, shown: string[], spans: Array<[number, number]>, replacement: string): string {
+  let start = 0
+  return p.lines
+    .map((line, i) => {
+      const from = start
+      const end = from + shown[i]!.length
+      start = end + 1
+      const own = spans.filter(([a]) => a >= from && a < end).map(([a, b]): [number, number] => [a - from, b - from])
+      return own.length ? applySpans(shown[i]!, own, replacement).replace(NUMBER, reversed) : line.text
+    })
+    .join(' ')
+}
+
 /**
  * For "Replace" (one occurrence): which match in the paragraph is the one at `hit` — its line,
  * then its place among that line's matches in reading order.
@@ -127,16 +163,19 @@ export async function replaceInText(
     // first line's box, which the edits of other paragraphs do not move.
     const before = openPdf(current, password)
     let found: Paragraph[]
+    let page: string
     try {
       found = paragraphs(styledLines(before, pageIndex))
+      page = extractText(before, pageIndex)
     } finally {
       free(before)
     }
     for (const p of found) {
-      const all = spans(p.text, query, options)
+      const shown = p.lines.map((l) => asShown(l.text, page))
+      const all = spans(shown.join(' '), query, options)
       if (!all.length) continue
       const left = (n: number): void => {
-        for (let i = 0; i < n; i++) result.skipped.push({ page: pageIndex, text: p.text.slice(0, 80), reason: 'wraps' })
+        for (let i = 0; i < n; i++) result.skipped.push({ page: pageIndex, text: shown.join(' ').slice(0, 80), reason: 'wraps' })
       }
       let chosen = all.filter((s) => !wraps(p, s))
       if (scope.only) {
@@ -153,7 +192,7 @@ export async function replaceInText(
         left(all.length - chosen.length)
         if (!chosen.length) continue
       }
-      const text = applySpans(p.text, chosen, replacement)
+      const text = rewritten(p, shown, chosen, replacement)
       // Before the edit, not within it: a paragraph that fails is skipped, Stop ends the whole work.
       await stopPoint(signal)
       try {
@@ -162,7 +201,7 @@ export async function replaceInText(
         // is left as it was — still listed by Find, for the person to change by hand.
         const r = await replaceText(current, pageIndex, p.lines[0]!.box, text, password, { stayInColumn: true })
         if (r.grew) {
-          result.skipped.push({ page: pageIndex, text: p.text.slice(0, 80), reason: 'longer' })
+          result.skipped.push({ page: pageIndex, text: shown.join(' ').slice(0, 80), reason: 'longer' })
           if (scope.only) break
           continue
         }
@@ -173,7 +212,7 @@ export async function replaceInText(
       } catch (error) {
         const e = error as PdfError
         const reason: Skipped['reason'] = /drawn as shapes/.test(e.message) ? 'drawn' : e.code === 'edit-unsafe' ? 'unsafe' : /cannot be read/.test(e.message) ? 'unreadable' : /horizontal/.test(e.message) ? 'vertical' : 'other'
-        result.skipped.push({ page: pageIndex, text: p.text.slice(0, 80), reason })
+        result.skipped.push({ page: pageIndex, text: shown.join(' ').slice(0, 80), reason })
       }
       if (scope.only) break
     }

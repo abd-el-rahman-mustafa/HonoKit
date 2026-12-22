@@ -5,6 +5,7 @@ import { free, mupdf, openPdf, saveBytes } from '../mupdf'
 import { FontSet, measureLine, pageFrame, placeOverlay, type Frame } from '../stamp'
 import { countLetters, extractLines, HAS_TEXT } from '../text'
 import { cropImage, openOcr, type OcrEngine, type Reading, type RgbaImage } from './engine'
+import { drawnName, OCR_TAG, ocrLayer } from './layer'
 
 /**
  * Recognise text (docs/decisions.md §52), as Acrobat's "Recognize text": pages that are
@@ -48,38 +49,6 @@ export async function readLine(engine: OcrEngine, line: RgbaImage, language: Ocr
   return clean.confidence >= arabic.confidence && clean.text ? clean : arabic
 }
 
-/**
- * Our text layer is tagged so a second run replaces it instead of stacking a copy (Find and copy
- * would see every word twice): the form XObject holding the invisible text and the small content
- * stream that draws it both carry /HonoOcr true. Text the page had of its own is never touched.
- */
-const OCR_TAG = 'HonoOcr'
-
-/**
- * The layer written before the tag existed: an overlay (/HonoOverlay) whose form begins with
- * "q 3 Tr" — invisible text, which none of the other overlay tools (watermark, header and footer,
- * Bates, stamps) draw.
- */
-function isLegacyOcrForm(form: mupdf.PDFObject): boolean {
-  try {
-    if (!form.isStream()) return false
-    const head = new TextDecoder('latin1').decode(form.readStream().asUint8Array().slice(0, 64))
-    return /^\s*q\s+3\s+Tr\b/.test(head)
-  } catch {
-    return false
-  }
-}
-
-/** The name drawn by an overlay stream ("q … cm /HonoStamp Do Q"). */
-function drawnName(stream: mupdf.PDFObject): string | null {
-  try {
-    const content = new TextDecoder('latin1').decode(stream.readStream().asUint8Array())
-    return /\/([^\s/<>[\]()]+)\s+Do\b/.exec(content)?.[1] ?? null
-  } catch {
-    return null
-  }
-}
-
 /** Removes the OCR layers this app put on the page. True when one was removed. */
 function removeOcrLayers(doc: ReturnType<typeof openPdf>, pageIndex: number): boolean {
   const page = doc.findPage(pageIndex)
@@ -90,14 +59,10 @@ function removeOcrLayers(doc: ReturnType<typeof openPdf>, pageIndex: number): bo
   const dropped: string[] = []
   for (let i = 0; i < contents.length; i++) {
     const stream = contents.get(i)
-    if (stream.get('HonoOverlay').isBoolean()) {
-      const name = drawnName(stream)
-      const form = name && xobjects.isDictionary() ? xobjects.get(name) : null
-      const ours = stream.get(OCR_TAG).isBoolean() || (form !== null && (form.get(OCR_TAG).isBoolean() || isLegacyOcrForm(form)))
-      if (ours) {
-        if (name) dropped.push(name)
-        continue
-      }
+    const { ours, name } = ocrLayer(page, stream)
+    if (ours) {
+      if (name) dropped.push(name)
+      continue
     }
     kept.push(stream)
   }

@@ -3,6 +3,7 @@ import { smoothStroke } from '@shared/smooth'
 import { PdfError } from './errors'
 import { adoptFreeText, moveDrawn, recalled, reviseDrawn, touch } from './drawnMarkup'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
+import { extractLines, selectRange, selectText, type TextLine } from './text'
 
 /**
  * Markup: highlight, underline and strike-through of text, freehand pen, rectangles,
@@ -185,8 +186,22 @@ function withPage<T>(bytes: Uint8Array, pageIndex: number, password: string | un
   }
 }
 
+/**
+ * The same for text with an Arabic-Indic number in it: MuPDF counts such digits from right to left
+ * (numbers.ts), so from a word to the end of the number beside it left most of its digits out. Null
+ * when none of the lines has one.
+ */
+function numberQuads(lines: TextLine[], from: Point, to: Point): mupdf.Quad[] | null {
+  const range = selectRange(lines, from, to)
+  if (!range || !lines.slice(range.la, range.lb + 1).some((l) => /[٠-٩۰-۹]/.test(l.text))) return null
+  const boxes = selectText(lines, from, to)?.boxes ?? []
+  return boxes.length ? boxes.map(([x0, y0, x1, y1]) => [x0, y0, x1, y0, x0, y1, x1, y1]) : null
+}
+
 /** The quads of the text between two points, one per line, as a selection takes it. */
-function textQuads(page: mupdf.PDFPage, from: Point, to: Point): mupdf.Quad[] {
+function textQuads(doc: PdfDoc, pageIndex: number, page: mupdf.PDFPage, from: Point, to: Point): mupdf.Quad[] {
+  const numbered = numberQuads(extractLines(doc, pageIndex), from, to)
+  if (numbered) return numbered
   const stext = page.toStructuredText('preserve-whitespace')
   try {
     const quads = stext.highlight(from, to, 5000)
@@ -243,12 +258,12 @@ function stamp(annot: mupdf.PDFAnnotation, opacity: number | undefined, author: 
 
 /** Adds one piece of markup. Returns false as `added` when a text markup found no text. */
 export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, password?: string, author?: string): { bytes: Uint8Array; added: boolean } {
-  const r = withPage(bytes, pageIndex, password, (_doc, page) => {
+  const r = withPage(bytes, pageIndex, password, (doc, page) => {
     switch (markup.kind) {
       case 'highlight':
       case 'underline':
       case 'strikeout': {
-        const quads = textQuads(page, markup.from, markup.to)
+        const quads = textQuads(doc, pageIndex, page, markup.from, markup.to)
         if (quads.length === 0) return false
         const annot = page.createAnnotation(markup.kind === 'highlight' ? 'Highlight' : markup.kind === 'underline' ? 'Underline' : 'StrikeOut')
         annot.setColor(markup.colour)

@@ -7,7 +7,7 @@ import { removeThreads } from './markup'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
-import { countLetters, extractLines, foldQuery, HAS_TEXT, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, type TextLine } from './text'
+import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, westernDigits, type RunMatch, type TextLine } from './text'
 import { drawnResources, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
 import { lettersNear, type Letter } from './letters'
@@ -96,9 +96,6 @@ function ibanValid(text: string): boolean {
   return rest === 1
 }
 
-/** Arabic-Indic digits read as Western ones, character for character (positions stay the same). */
-const westernDigits = (s: string): string => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-
 /** Direction marks and joiners that show nothing and Find does not fold: a name with one inside is still the name. */
 function invisible(c: string): boolean {
   const n = c.codePointAt(0) ?? 0
@@ -125,14 +122,14 @@ function merged(ranges: Range[]): Range[] {
 }
 
 /** A page's lines folded for the patterns alone: digits as Western, vowel marks out, spaces as one. */
-function foldForPatterns(line: TextLine): { folded: string; map: number[] } {
+function foldForPatterns(units: string[]): { folded: string; map: number[] } {
   // Turkish İ and ı fold to i one for one (toLowerCase makes İ two characters).
   const fold = (s: string): string => westernDigits(s).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
-  // Glyph i is character i of `text` (text.ts); folding drops marks, so keep a map back.
+  // Folding drops marks, so keep a map back to the line's characters.
   const map: number[] = []
   let folded = ''
-  line.glyphs.forEach((g, i) => {
-    for (const c of fold(g.c).split('')) {
+  units.forEach((u, i) => {
+    for (const c of fold(u).split('')) {
       if (c === ' ' && folded.endsWith(' ')) continue
       folded += c
       map.push(i)
@@ -185,32 +182,28 @@ export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: Re
     const found: Array<{ line: number; hit: RedactHit }> = []
     let lineOf = 0
     for (const run of textRuns(lines)) {
-      const units = run.units.map(plain)
-      const add = ([a, b]: Range): void => {
-        const boxes = runBoxes(run, a, b)
-        const touched = run.where.slice(a, b + 1).filter((w) => w !== null)
+      const add = ({ run: read, range: [a, b] }: RunMatch): void => {
+        const boxes = runBoxes(read, a, b)
+        const touched = read.where.slice(a, b + 1).filter((w) => w !== null)
         if (!boxes.length || !touched.length) return
         const first = touched[0]![0]
         const context = run.lines.slice(first, touched[touched.length - 1]![0] + 1).map((l) => l.text.trim())
-        found.push({ line: lineOf + first, hit: { page: p, boxes, text: run.units.slice(a, b + 1).join(''), context: context.join(' ').slice(0, 120) } })
+        found.push({ line: lineOf + first, hit: { page: p, boxes, text: read.units.slice(a, b + 1).join(''), context: context.join(' ').slice(0, 120) } })
       }
       for (const word of words) {
-        const all = merged(matchUnits(units, word, { overlapping: true }))
-        const chosen = query.wholeWords ? merged(matchUnits(units, word, { overlapping: true, wholeWords: true, wordChar: WORD_CHAR })) : all
+        const all = matchRun(run, (units) => merged(matchUnits(units.map(plain), word, { overlapping: true })))
+        const chosen = query.wholeWords ? matchRun(run, (units) => merged(matchUnits(units.map(plain), word, { overlapping: true, wholeWords: true, wordChar: WORD_CHAR }))) : all
         chosen.forEach(add)
-        inside += all.filter(([a, b]) => !chosen.some((c) => c[0] <= b && a <= c[1])).length
+        inside += all.filter((m) => !chosen.some((c) => [...m.glyphs].some((g) => c.glyphs.has(g)))).length
       }
       lineOf += run.lines.length
     }
-    lines.forEach((line, i) => {
-      const folded = foldForPatterns(line)
-      for (const pattern of query.patterns)
-        for (const [a, b] of patternRanges(folded, pattern)) {
-          const glyphs = line.glyphs.slice(a, b + 1)
-          const box: Box = [Math.min(...glyphs.map((g) => g.box[0])), Math.min(...glyphs.map((g) => g.box[1])), Math.max(...glyphs.map((g) => g.box[2])), Math.max(...glyphs.map((g) => g.box[3]))]
-          found.push({ line: i, hit: { page: p, boxes: [box], text: glyphs.map((g) => g.c).join(''), context: line.text.trim().slice(0, 120) } })
-        }
-    })
+    if (query.patterns.length)
+      textRuns(lines, false).forEach((run, i) => {
+        for (const pattern of query.patterns)
+          for (const m of matchRun(run, (units) => patternRanges(foldForPatterns(units), pattern)))
+            found.push({ line: i, hit: { page: p, boxes: runBoxes(m.run, ...m.range), text: m.run.units.slice(m.range[0], m.range[1] + 1).join(''), context: lines[i]!.text.trim().slice(0, 120) } })
+      })
     // Down the page, whatever found it.
     hits.push(...found.sort((x, y) => x.line - y.line).map((f) => f.hit))
     if (!hits.length && needsRecognition(doc, p, lines)) noText++

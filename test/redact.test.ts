@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { findToRedact, redactionMarks } from '@engine/redact'
+import { embedFace } from '@engine/fonts'
 import { free, openPdf } from '@engine/mupdf'
 import { extractText } from '@engine/text'
 import { applyOperation } from '@ops/index'
@@ -95,7 +96,17 @@ describe('redaction', () => {
   })
 
   it('reads Arabic-Indic digits in patterns', async () => {
-    const { bytes } = await applyOperation(await sample(), { op: 'addText', page: 0, x: 400, y: 380, text: 'الهاتف ٠٥٠١٢٣٤٥٦٧', size: 14 })
+    // Drawn digit by digit, so the page shows the number as it is read.
+    const pdf = await PDFDocument.create()
+    const font = await embedFace(pdf, 'arabic')
+    const page = pdf.addPage([400, 200])
+    let x = 100
+    for (const c of '٠٥٠١٢٣٤٥٦٧') {
+      page.drawText(c, { x, y: 100, size: 14, font })
+      x += font.widthOfTextAtSize(c, 14)
+    }
+    page.drawText('الهاتف', { x: 200, y: 100, size: 14, font })
+    const bytes = new Uint8Array(await pdf.save())
     const doc = openPdf(bytes)
     try {
       expect(findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).hits.some((h) => /[٠-٩]/.test(h.text))).toBe(true)

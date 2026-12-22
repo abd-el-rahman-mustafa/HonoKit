@@ -134,7 +134,15 @@ describe('Redact finds what Find finds', () => {
   })
 
   it.skipIf(!arabic)('any digits, typed or on the page', async () => {
-    const bytes = await pdfWith([['ملف ٢٠٢٦', 'File 2027']], { arabic: true, gap: 40 })
+    const pdf = await PDFDocument.create()
+    pdf.registerFontkit(fontkit)
+    const font = await pdf.embedFont(readFileSync(ARIAL), { subset: false })
+    const page = pdf.addPage([500, 400])
+    // Digit by digit, so the page shows the number as it is read.
+    ;[...'٢٠٢٦'].forEach((c, i) => page.drawText(c, { x: 400 + i * 8, y: 350, size: 14, font }))
+    page.drawText('ملف', { x: 440, y: 350, size: 14, font })
+    page.drawText('File 2027', { x: 400, y: 310, size: 14, font })
+    const bytes = new Uint8Array(await pdf.save())
     expect(find(bytes, ['2026'], true).hits).toHaveLength(1)
     expect(find(bytes, ['٢٠٢٧'], true).hits).toHaveLength(1)
   })
