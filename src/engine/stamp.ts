@@ -9,6 +9,7 @@ import { NATIVE_PREFIX } from './nativefont'
 import { tokens } from './contentfix'
 import { rotationOf } from './pages'
 import { hardLines } from './rows'
+import type { Place } from './slanted'
 
 /**
  * Drawing text and images onto existing pages: watermarks and page numbers.
@@ -58,6 +59,8 @@ export interface Frame {
   height: number
   /** Overlay (displayed frame, origin bottom-left, y up) → the page's own coordinates. */
   matrix: [number, number, number, number, number, number]
+  /** The displayed page's bottom-left corner, as MuPDF places it (y down). */
+  origin: [number, number]
 }
 
 /**
@@ -80,7 +83,8 @@ export function pageFrame(doc: PdfDoc, index: number): Frame {
       box: [own[0]!, own[1]!, own[2]!, own[3]!],
       width: b[2] - b[0],
       height: b[3] - b[1],
-      matrix
+      matrix,
+      origin: [b[0], b[3]]
     }
   } finally {
     free(page)
@@ -320,8 +324,11 @@ function wrapContents(doc: PdfDoc, page: mupdf.PDFObject): mupdf.PDFObject[] {
  * may leave the graphics state changed (a scale, a clip), and the stamp must not inherit it.
  * Resources are copied onto the page before being extended, because they are often
  * shared by every page, or inherited from the page tree.
+ *
+ * With `places`, overlay page k is drawn at places[k] instead, in the middle of the page's own content
+ * (slanted.ts): just under a watermark that lay over the words it replaces.
  */
-export function placeOverlay(doc: PdfDoc, overlayBytes: Uint8Array, frames: Frame[]): void {
+export function placeOverlay(doc: PdfDoc, overlayBytes: Uint8Array, frames: Frame[], places: Array<Place | null> = []): void {
   const overlay = openPdf(overlayBytes)
   try {
     const graft = doc.newGraftMap()
@@ -335,6 +342,11 @@ export function placeOverlay(doc: PdfDoc, overlayBytes: Uint8Array, frames: Fram
       form.put('BBox', bbox)
       form.put('Resources', graft.graftObject(source.get('Resources')))
       restoreNativeFonts(doc, form.get('Resources'))
+      const place = places[k]
+      if (place) {
+        fillPlace(doc, place, form, contentOf(source), frame)
+        return
+      }
       const xobject = doc.addStream(contentOf(source), form)
 
       const page = doc.findPage(frame.index)
@@ -365,6 +377,34 @@ export function placeOverlay(doc: PdfDoc, overlayBytes: Uint8Array, frames: Fram
   } finally {
     free(overlay)
   }
+}
+
+/**
+ * Draws an overlay's form at a place among the page's own content. What that content has set by then
+ * (its scale, colours, letter spacing, transparency) is undone first: the form starts as on a new page.
+ */
+function fillPlace(doc: PdfDoc, place: Place, form: mupdf.PDFObject, content: Uint8Array, frame: Frame): void {
+  const resources = form.get('Resources')
+  const states = doc.newDictionary()
+  const own = resources.get('ExtGState')
+  if (own.isDictionary()) own.forEach((value, key) => states.put(String(key), value))
+  const plain = doc.newDictionary()
+  for (const key of ['CA', 'ca']) plain.put(key, 1)
+  for (const key of ['OP', 'op']) plain.put(key, false)
+  plain.put('BM', doc.newName('Normal'))
+  plain.put('SMask', doc.newName('None'))
+  states.put('HonoPlain', plain)
+  resources.put('ExtGState', states)
+  const { object } = place
+  for (const key of ['Type', 'Subtype', 'BBox', 'Resources']) object.put(key, form.get(key))
+  const matrix = doc.newArray()
+  for (const v of mupdf.Matrix.concat([1, 0, 0, -1, frame.origin[0], frame.origin[1]], place.matrix)) matrix.push(v)
+  object.put('Matrix', matrix)
+  const start = encoder.encode('/HonoPlain gs 0 g 0 G 1 w 0 J 0 j 10 M [] 0 d 0 Tc 0 Tw 100 Tz 0 TL 0 Ts 0 Tr\n')
+  const all = new Uint8Array(start.length + content.length)
+  all.set(start)
+  all.set(content, start.length)
+  object.writeStream(all)
 }
 
 /** Builds the overlay with `draw`, then applies it and saves. */

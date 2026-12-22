@@ -273,6 +273,7 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
     case 'formatText': {
       const r = await formatAllText(bytes, op.pages, { ...(op.kind ? { kind: op.kind } : {}), ...(op.family ? { family: op.family } : {}), ...(op.size ? { size: op.size } : {}), ...(op.scale ? { scale: op.scale } : {}), ...(op.colour ? { colour: rgbOf(op.colour) } : {}) }, password, { progress: (f) => progress?.(f, op.op), ...(signal ? { signal } : {}) })
       const values = { count: r.paragraphs, skipped: r.skipped, dropped: r.dropped }
+      if (!r.paragraphs && r.crossed === r.skipped) throw withKey(new PdfError('edit-unsafe', 'Nothing was changed: slanted text, such as a watermark, crosses this text, and changing it could lose some of its letters.'), 'error.crossed')
       if (!r.paragraphs) throw withKey(new PdfError('unsupported', 'Nothing was changed: the letters of this text cannot be read from the file. Recognize text (OCR) first.'), 'error.formatUnreadable')
       // Text left as it was is always said, with the characters left out when there were any.
       if (r.skipped) return { bytes: r.bytes, note: { key: r.dropped ? 'note.formattedSomeDropped' : 'note.formattedSome', values } }
