@@ -886,7 +886,8 @@ export async function apply(id: string, op: OpInput, label: string): Promise<App
   job(true)
   try {
     let result = await run()
-    if (!result.ok && result.error.code === 'restricted') {
+    // Pages of another file its author does not let out (Insert, Replace): this document's password would not help.
+    if (!result.ok && result.error.code === 'restricted' && result.error.key !== 'error.noPageExtraction') {
       job(false)
       if (!(await authorize(id))) return undefined
       job(true)
@@ -1013,6 +1014,12 @@ export async function pickPageSource(): Promise<PageSource | null> {
   // A protected file: its open password, then it is read when the pages are replaced.
   const password = await requestPassword(path)
   return password === null ? null : { path, name, count: 0, password }
+}
+
+/** Insert from file…: choose the PDF, with its password when it needs one, and put its pages at `at`. */
+export async function insertPdfAsking(id: string, at: number): Promise<void> {
+  const source = await pickPageSource()
+  if (source) await apply(id, { op: 'insertPdf', at, path: source.path, ...(source.password ? { password: source.password } : {}) }, t('insertPdf'))
 }
 
 /** Thumbnail sizes, CSS pixels: Organize's grid and the Page thumbnails panel. */

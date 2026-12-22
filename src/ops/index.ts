@@ -29,6 +29,8 @@ export interface OpContext {
   /** 0..1, with an optional short message. */
   progress?: (fraction: number, message?: string) => void
   signal?: AbortSignal
+  /** Page numbers, header and footer: stamp this page only, numbered as in the whole change (the live preview). */
+  only?: number
 }
 
 /**
@@ -123,7 +125,7 @@ export async function applyOperation(bytes: Uint8Array, input: OpInput, ctx: OpC
   if (ctx.signal?.aborted) throw new PdfError('cancelled', 'Cancelled.')
   assertAllowed(op.op, rightsFor(bytes, ctx.password))
   ctx.progress?.(0, op.op)
-  const result = await run(bytes, op, ctx.password, ctx.progress, ctx.signal)
+  const result = await run(bytes, op, ctx.password, ctx.progress, ctx.signal, ctx.only)
   ctx.progress?.(1, op.op)
   return result
 }
@@ -141,7 +143,7 @@ function rgbOf(hex: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
 }
 
-async function run(bytes: Uint8Array, op: Op, password: string | undefined, progress?: OpContext['progress'], signal?: AbortSignal): Promise<OpResult> {
+async function run(bytes: Uint8Array, op: Op, password: string | undefined, progress?: OpContext['progress'], signal?: AbortSignal, only?: number): Promise<OpResult> {
   switch (op.op) {
     case 'rotate':
       return { bytes: rotatePages(bytes, op.pages, op.angle, password) }
@@ -165,9 +167,9 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return dropped > 0 ? { bytes: out, note: { key: 'note.droppedCharacters', values: { count: dropped } } } : { bytes: out }
     }
     case 'pageNumbers':
-      return { bytes: await addPageNumbers(bytes, op, password) }
+      return { bytes: await addPageNumbers(bytes, op, password, only) }
     case 'headerFooter': {
-      const { bytes: out, dropped } = await addHeaderFooter(bytes, op, password)
+      const { bytes: out, dropped } = await addHeaderFooter(bytes, op, password, only)
       return dropped > 0 ? { bytes: out, note: { key: 'note.droppedCharacters', values: { count: dropped } } } : { bytes: out }
     }
     case 'compress': {

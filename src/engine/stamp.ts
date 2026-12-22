@@ -1,7 +1,7 @@
 import { degrees, PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib'
 import { exifOrientation } from '@shared/exif'
 import type { Op, Position } from '@shared/ops'
-import { detectDirection, toArabicIndic, visualRuns } from './bidi'
+import { detectDirection, toArabicIndic, toLatinDigits, visualRuns, type Direction } from './bidi'
 import { PdfError } from './errors'
 import { embedFace, type FontFace } from './fonts'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
@@ -122,6 +122,13 @@ interface LineStyle {
   opacity: number
   /** Counter-clockwise rotation in degrees, as seen on the page. */
   rotation: number
+  /** The line's reading direction; found from the text when omitted. */
+  direction?: Direction
+}
+
+/** By the letters when there are any: an Arabic digit in front does not turn "٢٢ December ٢٠٢٦" round. */
+function letterDirection(text: string): Direction {
+  return detectDirection(/\p{L}/u.test(text) ? text.replace(/\p{Nd}/gu, '') : text)
 }
 
 function parseColour(hex: string): ReturnType<typeof rgb> {
@@ -147,14 +154,20 @@ interface Measured {
   dropped: number
 }
 
-export async function measureLine(fonts: FontSet, text: string, size: number, bold: boolean): Promise<Measured> {
+/** One Arabic-script character, or a stretch without any. */
+const LTR_PARTS = /\p{Script_Extensions=Arabic}|\P{Script_Extensions=Arabic}+/gu
+
+export async function measureLine(fonts: FontSet, text: string, size: number, bold: boolean, direction: Direction = detectDirection(text)): Promise<Measured> {
   const runs: Measured['runs'] = []
   let dropped = 0
-  for (const run of visualRuns(text, detectDirection(text))) {
+  for (const run of visualRuns(text, direction)) {
     const font = await fonts.get(run.arabic ? (bold ? 'arabic-bold' : 'arabic') : bold ? 'latin-bold' : 'latin')
     const { text: clean, dropped: d } = drawable(font, run.text)
     dropped += d
-    if (clean.length > 0) runs.push({ text: clean, font, width: font.widthOfTextAtSize(clean, size) })
+    // fontkit takes text whose first script is Arabic, digits included, for right to left and turns
+    // it round: "١٢" was drawn "٢١". In a left-to-right run each such character is set by itself.
+    const parts = run.rtl ? [clean] : (clean.match(LTR_PARTS) ?? [])
+    for (const part of parts) if (part.length > 0) runs.push({ text: part, font, width: font.widthOfTextAtSize(part, size) })
   }
   return { runs, width: runs.reduce((sum, r) => sum + r.width, 0), dropped }
 }
@@ -172,7 +185,7 @@ function room(width: number, height: number, margin: number, degrees: number): n
 }
 
 export async function drawLine(fonts: FontSet, page: PDFPage, text: string, anchor: Anchor, style: LineStyle, lineOffset = 0): Promise<number> {
-  const line = await measureLine(fonts, text, style.size, style.bold)
+  const line = await measureLine(fonts, text, style.size, style.bold, style.direction)
   const measured = line.runs
   const dropped = line.dropped
   if (measured.length === 0) return dropped
@@ -367,18 +380,26 @@ export function placeOverlay(doc: PdfDoc, overlayBytes: Uint8Array, frames: Fram
   }
 }
 
-/** Builds the overlay with `draw`, then applies it and saves. */
+/**
+ * Builds the overlay with `draw`, then applies it and saves. `draw` gets the page's place among the
+ * chosen pages and how many there are; with `only`, just that page is stamped, at its own place
+ * (the live preview), so a long document costs no more than a short one.
+ */
 async function stamp(
   bytes: Uint8Array,
   pages: number[] | undefined,
   password: string | undefined,
-  draw: (overlay: PDFDocument, page: PDFPage, frame: Frame, at: number, count: number) => Promise<void>
+  draw: (overlay: PDFDocument, page: PDFPage, frame: Frame, at: number, count: number) => Promise<void>,
+  only?: number
 ): Promise<Uint8Array> {
   const doc = openPdf(bytes, password)
   try {
-    const frames = targetPages(doc.countPages(), pages).map((i) => pageFrame(doc, i))
+    const chosen = targetPages(doc.countPages(), pages)
+    const places = [...chosen.keys()].filter((at) => only === undefined || chosen[at] === only)
+    if (places.length === 0) return bytes
+    const frames = places.map((at) => pageFrame(doc, chosen[at]!))
     const overlay = await PDFDocument.create()
-    for (const [k, frame] of frames.entries()) await draw(overlay, overlay.addPage([frame.width, frame.height]), frame, k, frames.length)
+    for (const [k, frame] of frames.entries()) await draw(overlay, overlay.addPage([frame.width, frame.height]), frame, places[k]!, chosen.length)
     placeOverlay(doc, new Uint8Array(await overlay.save()), frames)
     return saveBytes(doc)
   } finally {
@@ -431,25 +452,27 @@ export async function addWatermark(bytes: Uint8Array, op: WatermarkOp, imageByte
  * Page numbers. On a page range they count within the chosen pages, as Acrobat does (owner's
  * decision N1, 2026-10-08): "Start at 1" on pages 3–10 puts 1 on page 3; {N} is the last number shown.
  */
-export async function addPageNumbers(bytes: Uint8Array, op: PageNumbersOp, password?: string): Promise<Uint8Array> {
+export async function addPageNumbers(bytes: Uint8Array, op: PageNumbersOp, password?: string, only?: number): Promise<Uint8Array> {
   const digits = (n: number): string => (op.digits === 'arabic-indic' ? toArabicIndic(String(n)) : String(n))
   let fonts: FontSet | null = null
   return stamp(bytes, op.pages, password, async (overlay, page, frame, at, count) => {
     fonts ??= new FontSet(overlay)
     const label = op.template.replaceAll('{n}', digits(op.startAt + at)).replaceAll('{N}', digits(op.startAt + count - 1))
     const anchor = anchorFor(op.position, frame.width, frame.height, op.margin, op.size)
-    await drawLine(fonts, page, label, anchor, { size: op.size, bold: false, colour: op.colour, opacity: 1, rotation: 0 })
-  })
+    await drawLine(fonts, page, label, anchor, { size: op.size, bold: false, colour: op.colour, opacity: 1, rotation: 0, direction: letterDirection(label) })
+  }, only)
 }
 
 /**
  * Headers and footers: up to six lines per page, at the corners and middles of the top and bottom
- * margins. {n} and {N} count within the chosen pages, as for page numbers (N1).
+ * margins. {n} and {N} count within the chosen pages, as for page numbers (N1). The date takes the
+ * chosen digits too; the file's name stays as it is.
  */
-export async function addHeaderFooter(bytes: Uint8Array, op: HeaderFooterOp, password?: string): Promise<{ bytes: Uint8Array; dropped: number }> {
+export async function addHeaderFooter(bytes: Uint8Array, op: HeaderFooterOp, password?: string, only?: number): Promise<{ bytes: Uint8Array; dropped: number }> {
   const slots = Object.entries(op.slots).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].trim().length > 0)
   if (slots.length === 0) throw new PdfError('bad-arguments', 'Type a header or a footer first.')
   const digits = (n: number): string => (op.digits === 'arabic-indic' ? toArabicIndic(String(n)) : String(n))
+  const date = op.digits === 'arabic-indic' ? toArabicIndic(op.date) : toLatinDigits(op.date)
   let fonts: FontSet | null = null
   let dropped = 0
   const out = await stamp(bytes, op.pages, password, async (overlay, page, frame, at, count) => {
@@ -458,14 +481,14 @@ export async function addHeaderFooter(bytes: Uint8Array, op: HeaderFooterOp, pas
       const line = text
         .replaceAll('{n}', digits(op.startAt + at))
         .replaceAll('{N}', digits(op.startAt + count - 1))
-        .replaceAll('{date}', op.date)
+        .replaceAll('{date}', date)
         .replaceAll('{file}', op.file)
       const col = slot.endsWith('Left') ? 0 : slot.endsWith('Right') ? 1 : 0.5
       const x = col === 0 ? op.marginX : col === 1 ? frame.width - op.marginX : frame.width / 2
       const y = slot.startsWith('top') ? frame.height - op.marginY - op.size * 0.8 : op.marginY
-      dropped += await drawLine(fonts, page, line, { x, y, alignX: col, centreY: false }, { size: op.size, bold: op.bold, colour: op.colour, opacity: 1, rotation: 0 })
+      dropped += await drawLine(fonts, page, line, { x, y, alignX: col, centreY: false }, { size: op.size, bold: op.bold, colour: op.colour, opacity: 1, rotation: 0, direction: letterDirection(line) })
     }
-  })
+  }, only)
   return { bytes: out, dropped }
 }
 

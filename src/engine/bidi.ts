@@ -81,3 +81,12 @@ export function visualRuns(text: string, base: Direction = detectDirection(text)
 export function toArabicIndic(s: string): string {
   return s.replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)))
 }
+
+/** Western digits for a string with Arabic-Indic or Persian ones. */
+export function toLatinDigits(s: string): string {
+  return s.replace(/\p{Nd}/gu, (d) => {
+    const c = d.codePointAt(0)!
+    const zero = c >= 0x06f0 && c <= 0x06f9 ? 0x06f0 : 0x0660
+    return c >= zero && c <= zero + 9 ? String(c - zero) : d
+  })
+}
