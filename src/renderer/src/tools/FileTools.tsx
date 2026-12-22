@@ -1,10 +1,11 @@
-import { FolderOpen } from 'lucide-react'
+import { FolderOpen, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { parseRanges } from '@shared/pagelist'
 import type { Key } from '../i18n'
 import { apply, authorize, openTool, useT, writeFiles, type DocView } from '../store'
 import { Button, Check, Field, NumberInput, Segmented, Select, TextInput } from '../components/ui'
 import { PageScopeField, ToolFooter, usePageScope } from './common'
+import { lockedOut, protectHintKey, type ProtectMode } from './protectNotes'
 
 /** How hard a password is to guess: length and mixed kinds of characters (Acrobat shows Weak/Medium/Strong). */
 function strength(p: string): 0 | 1 | 2 | 3 {
@@ -22,7 +23,7 @@ function strength(p: string): 0 | 1 | 2 | 3 {
  */
 export function ProtectTool({ view }: { view: DocView }) {
   const t = useT()
-  const [mode, setMode] = useState<'viewing' | 'editing'>('viewing')
+  const [mode, setMode] = useState<ProtectMode>('viewing')
   const [password, setPassword] = useState('')
   const [again, setAgain] = useState('')
   const [owner, setOwner] = useState('')
@@ -34,6 +35,7 @@ export function ProtectTool({ view }: { view: DocView }) {
   // The same password for both would make whoever opens the file its owner; the engine checks too.
   const same = mode === 'viewing' && !!owner && owner.normalize('NFKC') === password.normalize('NFKC')
   const ready = !!password && password === again && !comma && !same
+  const lost = lockedOut(mode, owner, allow)
   const op =
     mode === 'viewing'
       ? ({ op: 'protect', userPassword: password, ownerPassword: owner || undefined, ...allow } as const)
@@ -67,6 +69,15 @@ export function ProtectTool({ view }: { view: DocView }) {
       <Field label={t('protect.retype')} error={differ ? t('passwordsDiffer') : comma ? t('passwordComma') : null}>
         <TextInput type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
       </Field>
+      {lost && (
+        <div className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] leading-snug" role="status" data-locked-out={lost}>
+          <TriangleAlert size={15} className="mt-px shrink-0 text-warn" />
+          <div className="flex min-w-0 flex-col items-start gap-2">
+            <p>{t(lost === 'changes' ? 'protect.noChanges' : 'protect.noLift')}</p>
+            {lost === 'changes' && <Button onClick={() => setAllow({ ...allow, allowModify: true })}>{t('allowModify')}</Button>}
+          </div>
+        </div>
+      )}
       <button type="button" className="self-start text-[12px] text-accent hover:underline" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
         {advanced ? '▾' : '▸'} {t('protect.advanced')}
       </button>
@@ -84,7 +95,7 @@ export function ProtectTool({ view }: { view: DocView }) {
           )}
         </div>
       )}
-      <p className="text-[12px] leading-snug text-faint">{t('protectHint')}</p>
+      <p className="text-[12px] leading-snug text-faint">{t(protectHintKey(mode))}</p>
       <ToolFooter>
         <Button variant="primary" disabled={!ready} onClick={() => void apply(view.info.id, op, t('tool.protect')).then((r) => r && openTool(null))}>
           {t('act.protect')}

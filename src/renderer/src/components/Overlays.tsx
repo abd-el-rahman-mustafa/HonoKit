@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { Bug, CheckCircle2, Cloud, CodeXml, Download, FileText, FileWarning, FolderOpen, FolderPlus, HardDrive, Save, Globe, Info, Keyboard, Monitor, Moon, Palette, RefreshCw, Scale, ShieldCheck, Sun, X, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAND, problemReportUrl } from '@shared/brand'
-import { changeSettings, closeDoc, dismissToast, save, saveWillCopy, setDialog, stopJob, t, useStore, useT, type Dialog } from '../store'
+import { changeSettings, closeDoc, dismissToast, save, saveWillCopy, setDialog, stopBusy, stopJob, t, useStore, useT, type Dialog } from '../store'
 import type { Place } from '@shared/ipc'
 import type { Key } from '../i18n'
 import { Logo } from './Home'
@@ -738,6 +738,7 @@ export function UpdateBanner() {
 export function Busy() {
   const t = useT()
   const busy = useStore((s) => s.busy)
+  const canStop = useStore((s) => !!s.busyStop)
   const active = useStore((s) => s.active)
   const job = useStore((s) => (s.active ? s.jobs[s.active] : undefined))
   const progress = useStore((s) => s.progress)
@@ -769,9 +770,9 @@ export function Busy() {
           ) : (
             <span className="text-[12px] text-muted">{t('working')}</span>
           )}
-          {own && (
+          {(own || canStop) && (
             <div className="flex justify-end">
-              <Button onClick={() => stopJob(active)} data-stop-job="">
+              <Button onClick={() => (own ? stopJob(active) : stopBusy())} data-stop-job="">
                 {t('job.stop')}
               </Button>
             </div>

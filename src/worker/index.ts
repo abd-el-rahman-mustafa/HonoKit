@@ -2,6 +2,7 @@ import { systemFontFamilies } from '@engine/systemFonts'
 import { PdfError } from '@engine/errors'
 import { setFontDirectory } from '@engine/fonts'
 import { Sessions } from './sessions'
+import { apiError } from './apiError'
 import { runBatch } from './batch'
 import { imageAnimate, imageDecode, imageDescribe, imageDetect, imageFrames, imageMetadata, imageRun, imageSaveEdited } from './images'
 
@@ -31,7 +32,7 @@ function progress(task: string, doc?: string) {
 }
 
 /**
- * Work that can be stopped, by key ("apply:<doc>", "search:<doc>"): Stop in the window aborts it.
+ * Work that can be stopped, by key ("apply:<doc>", "search:<doc>", "batch"): Stop in the window aborts it.
  * The work notices between pages (and, in Recognize text, between lines) and fails 'cancelled';
  * the document stays as it was. A new search on a document stops the one before it.
  */
@@ -90,7 +91,7 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   signatures: (id: string) => sessions.signatures(id),
   documentFonts: (id: string) => sessions.documentFonts(id),
   detectFields: (id: string, page: number) => sessions.detectFields(id, page),
-  runBatch: (files: string[], steps: never, output: never) => runBatch(files, steps, output, progress('batch')),
+  runBatch: (files: string[], steps: never, output: never) => stoppable('batch', (signal) => runBatch(files, steps, output, progress('batch'), signal)),
   formFields: (id: string, page?: number) => sessions.formFields(id, page),
   redactFind: (id: string, query: never) => sessions.redactFind(id, query),
   redactMarks: (id: string) => sessions.redactMarks(id),
@@ -138,13 +139,9 @@ port.on('message', async (event: { data: Call }) => {
     const value = await (fn as (...a: unknown[]) => unknown)(...args)
     port.postMessage({ id, ok: true, value })
   } catch (error) {
-    const code = error instanceof PdfError ? error.code : 'internal'
-    const message = error instanceof Error ? error.message : String(error)
-    if (code === 'internal') console.error(`worker: ${method} failed`, error)
-    // A sentence of the interface's own, when the engine named one (see src/ops withKey).
-    const keyed = error as { key?: unknown; values?: unknown }
-    const extra = typeof keyed.key === 'string' ? { key: keyed.key, ...(keyed.values && typeof keyed.values === 'object' ? { values: keyed.values } : {}) } : {}
-    port.postMessage({ id, ok: false, error: { code, message, ...extra } })
+    const sent = apiError(error)
+    if (sent.code === 'internal') console.error(`worker: ${method} failed`, error)
+    port.postMessage({ id, ok: false, error: sent })
   } finally {
     if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
     collectSoon()

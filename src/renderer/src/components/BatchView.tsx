@@ -1,8 +1,8 @@
 import clsx from 'clsx'
 import { ArrowDown, ArrowUp, CheckCircle2, FilePlus2, FolderOpen, FolderPlus, ListChecks, Play, Plus, Save, Trash2, X, XCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { BatchStep, SavedWorkflow } from '@shared/ipc'
-import { changeSettings, openTool, runBusy, toast, useStore, useT } from '../store'
+import type { BatchResult, BatchStep, SavedWorkflow } from '@shared/ipc'
+import { changeSettings, errorText, openTool, runBusy, toast, useStore, useT } from '../store'
 import { Button, Select, TextInput } from './ui'
 import type { Key } from '../i18n'
 
@@ -41,7 +41,7 @@ export function BatchView() {
   const [steps, setSteps] = useState<BatchStep[]>([{ kind: 'compress', level: 'medium' }])
   const [folder, setFolder] = useState<string | null>(null)
   const [suffix, setSuffix] = useState('-done')
-  const [results, setResults] = useState<Array<{ input: string; output?: string; error?: string; step?: BatchStep['kind'] }> | null>(null)
+  const [results, setResults] = useState<BatchResult[] | null>(null)
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
   const saved = settings?.workflows ?? []
@@ -57,11 +57,15 @@ export function BatchView() {
   const problem = files.length === 0 ? t('batch.needFiles') : steps.length === 0 ? t('batch.needSteps') : steps.some((s) => s.kind === 'protect' && s.password.length < 1) ? t('batch.needPassword') : convertIndex >= 0 && convertIndex !== steps.length - 1 ? t('batch.convertLast') : steps.some((s) => s.kind === 'watermark' && !s.text.trim()) ? t('batch.needText') : null
 
   const run = async (): Promise<void> => {
-    const r = await runBusy(t('batch.running'), () => window.api.runBatch(files, steps, { folder, suffix }))
+    // Run keeps the focus under the Working box: Enter there must not start it twice.
+    if (useStore.getState().busy) return
+    const r = await runBusy(t('batch.running'), () => window.api.runBatch(files, steps, { folder, suffix }), () => void window.api.stopBatch())
     if (!r) return
     setResults(r)
     const ok = r.filter((x) => x.output).length
-    toast(ok === r.length ? 'success' : 'error', t('batch.done', { ok, count: r.length }))
+    // Fewer than were asked for: stopped before the rest.
+    if (r.length < files.length) toast('info', t('batch.stopped', { ok, count: files.length }))
+    else toast(ok === r.length ? 'success' : 'error', t('batch.done', { ok, count: r.length }))
   }
   const keep = async (): Promise<void> => {
     if (!name.trim()) return
@@ -128,13 +132,18 @@ export function BatchView() {
             <ul className="flex max-h-[50vh] flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line" data-batch-files="">
               {files.map((f) => {
                 const r = results?.find((x) => x.input === f)
-                const why = r?.error ? (r.step ? t('batch.failedAt', { step: t(`batch.step.${r.step}` as Key), error: r.error }) : r.error) : undefined
+                const error = r?.error && errorText(r.error)
+                const why = error && r.step ? t('batch.failedAt', { step: t(`batch.step.${r.step}` as Key), error }) : error
                 return (
                   <li key={f} className="flex items-center gap-2 px-2.5 py-1.5 text-[12px]">
                     {r ? r.output ? <CheckCircle2 size={14} className="shrink-0 text-ok" /> : <XCircle size={14} className="shrink-0 text-danger" /> : null}
                     <span className="min-w-0 flex-1 truncate" title={why ?? f} dir="auto">
                       {f.split(/[\\/]/).pop()}
-                      {why && <span className="block truncate text-[11px] text-danger">{why}</span>}
+                      {why && (
+                        <span className="block text-[11px] leading-snug whitespace-normal text-danger" dir="auto">
+                          {why}
+                        </span>
+                      )}
                     </span>
                     {r?.output && (
                       <button type="button" className="shrink-0 text-accent hover:underline" onClick={() => void window.api.showInFolder(r.output!)}>
