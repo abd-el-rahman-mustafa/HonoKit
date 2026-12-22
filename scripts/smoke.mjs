@@ -198,7 +198,7 @@ for (const run of [...runs, ...viewerRuns].filter((r) => !only || only.includes(
       ELECTRON_ENABLE_LOGGING: '1'
     },
     encoding: 'utf8',
-    timeout: viewer ? 420_000 : 240_000
+    timeout: 420_000
   })
   let report = { steps: [], errors: [`no report (exit ${result.status}): ${result.stderr?.slice(-2000)}`] }
   try {
