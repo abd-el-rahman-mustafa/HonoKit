@@ -1,6 +1,6 @@
-import { app, type BrowserWindow } from 'electron'
+import { app, dialog, type BrowserWindow } from 'electron'
 import { mkdirSync, writeFileSync, existsSync, statSync, rmSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /**
  * A scripted run of the real application, for checking a build end to end:
@@ -342,6 +342,48 @@ export async function runSmoke(window: BrowserWindow, openFiles: (paths: string[
         await js("document.querySelector('[data-select-clear]')?.click()")
         await wait(200)
         steps.push(`organize: cleared: ${await js<boolean>("document.querySelectorAll('[data-organize-page][data-selected]').length === 0")}`)
+        // Insert from file, with a protected PDF: its password is asked for, then its page goes in; undone after.
+        // The file choice is answered here, so no window opens.
+        const locked = join(dirname(file), 'sample-locked.pdf')
+        if (existsSync(locked)) {
+          const pagesShown = (): Promise<number> => js<number>("document.querySelectorAll('[data-organize-page]').length")
+          const until = async (ready: () => Promise<boolean>): Promise<boolean> => {
+            for (let i = 0; i < 40; i++) {
+              if (await ready()) return true
+              await wait(150)
+            }
+            return false
+          }
+          const before = await pagesShown()
+          const picker = dialog.showOpenDialog
+          dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [locked] })) as typeof dialog.showOpenDialog
+          try {
+            await js(`(() => {
+              const el = document.querySelector('[data-organize-page="0"]')
+              const r = el.getBoundingClientRect()
+              el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: r.left + r.width / 2, clientY: r.top + r.height / 3 }))
+            })()`)
+            await wait(300)
+            await js("document.querySelector('[data-context-menu] [data-menu-item=insertPdf]')?.click()")
+            const asked = await until(() => js<boolean>("!!document.querySelector('[role=dialog] input[type=password]')"))
+            await shot('03e-insert-password')
+            await js(`(() => {
+              const input = document.querySelector('[role=dialog] input[type=password]')
+              if (!input) return
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'open-me')
+              input.dispatchEvent(new Event('input', { bubbles: true }))
+              input.form.requestSubmit()
+            })()`)
+            const inserted = await until(async () => (await pagesShown()) === before + 1)
+            steps.push(`organize: insert a protected PDF: password asked: ${asked}, page added: ${inserted}`)
+            if (!asked || !inserted) errors.push('error: inserting a protected PDF did not ask for its password and add its page')
+          } finally {
+            dialog.showOpenDialog = picker
+          }
+          window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Z', modifiers: ['control'] })
+          window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Z', modifiers: ['control'] })
+          steps.push(`organize: insert undone: ${await until(async () => (await pagesShown()) === before)}`)
+        }
       }
       if (await clickIn('[data-global-bar]', labels.allTools ?? 'All tools')) await wait(300)
       await shot('03b-all-tools')
@@ -382,6 +424,8 @@ export async function runSmoke(window: BrowserWindow, openFiles: (paths: string[
         await clickIn('[data-tool-footer]', labels.applyWatermark ?? 'Add watermark')
         await wait(3000)
         await shot('05-watermark-applied')
+        // Applied once, the panel closes: open, its preview would show the watermark twice.
+        steps.push(`watermark: panel closed after applying: ${await js<boolean>("!document.querySelector('[data-live-preview]') && !!document.querySelector('[data-all-tools]')")}`)
         steps.push(`unsaved marker shown: ${(await js<number>("document.querySelectorAll('.bg-accent.rounded-full').length")) > 0}`)
       }
 

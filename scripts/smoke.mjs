@@ -79,6 +79,15 @@ writeFileSync(sample, await pdf.save())
   writeFileSync(join(out, 'sample-scan.pdf'), await scan.save())
 }
 
+// A protected PDF of one page (it opens with "open-me") for Insert from file.
+{
+  const mupdf = await import('mupdf')
+  const plain = await PDFDocument.create()
+  plain.addPage([612, 792]).drawText('Inserted page', { x: 48, y: 700, size: 24, font: await plain.embedFont(StandardFonts.Helvetica) })
+  const doc = mupdf.Document.openDocument(await plain.save(), 'application/pdf').asPDF()
+  writeFileSync(join(out, 'sample-locked.pdf'), doc.saveToBuffer('encrypt=aes-256,user-password=open-me,owner-password=owner').asUint8Array())
+}
+
 // A Word file and a web page for Create PDF (Arabic, a table), made here: no personal files.
 {
   const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel } = await import('docx')

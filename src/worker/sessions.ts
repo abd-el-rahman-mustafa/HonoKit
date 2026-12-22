@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { sniff } from '@engine/img/sniff'
 import { openBytes, pagesAsPng } from '@engine/img/picture'
 import { basename, dirname, extname, join } from 'node:path'
+import { freeName } from './freename'
 import { saveRefusal, writeStaged } from './staging'
 import { diffWords, pdfWords, textWords } from '@engine/compare'
 import { exportOffice, type OfficeFormat } from '@engine/office'
@@ -125,9 +126,9 @@ export class Sessions {
     return this.info(this.create(basename(path), path, bytes, password))
   }
 
-  /** A new, unsaved document (the result of merge, extract, images to PDF). */
-  openBytes(name: string, bytes: Uint8Array): DocInfo {
-    const s = this.create(name, null, bytes)
+  /** A new, unsaved document (the result of merge, extract, images to PDF); `password` when the bytes are protected. */
+  openBytes(name: string, bytes: Uint8Array, password?: string): DocInfo {
+    const s = this.create(name, null, bytes, password)
     s.savedStamp = -1
     return this.info(s)
   }
@@ -293,16 +294,20 @@ export class Sessions {
   /**
    * What one page would look like after `op`, without changing the document: the live
    * preview in tool panels (watermark, page numbers, crop, rotate), as Acrobat's dialogs
-   * show. Only that page is changed, so it is quick on long documents.
+   * show. Only that page is changed, so it is quick on long documents: a page outside the chosen
+   * ones shows as it is, and page numbers count as they will when applied.
    */
   async preview(id: string, op: OpInput, page: number, scale: number): Promise<RenderedPage> {
     const s = this.get(id)
     if (page < 0 || page >= s.doc.countPages()) throw new PdfError('bad-arguments', 'No such page.')
-    const one = { ...op, pages: [page] } as OpInput
-    const result = await applyOperation(s.bytes, one, { password: s.password })
+    const as = { scale, format: 'jpeg', quality: 85 } as const
+    if ('pages' in op && op.pages && !op.pages.includes(page)) return renderPage(s.doc, page, as)
+    // The numbers depend on all the chosen pages, so those tools keep the list and stamp one page of it.
+    const numbered = op.op === 'pageNumbers' || op.op === 'headerFooter'
+    const result = await applyOperation(s.bytes, numbered ? op : ({ ...op, pages: [page] } as OpInput), { password: s.password, only: page })
     const doc = openPdf(result.bytes, s.password)
     try {
-      return renderPage(doc, page, { scale, format: 'jpeg', quality: 85 })
+      return renderPage(doc, page, as)
     } finally {
       free(doc)
     }
@@ -444,10 +449,11 @@ export class Sessions {
 
   // --- tools that produce new documents or files -------------------------------------
 
+  /** The pages as a new document; it keeps the original's protection, as Split's parts do, and opens with the same password. */
   extract(id: string, pages: number[]): DocInfo {
     const s = this.get(id)
     const bytes = keepPages(s.bytes, pages, s.password)
-    return this.openBytes(`${stem(s.name)} (${pages.length === 1 ? `p${pages[0]! + 1}` : `${pages.length}p`}).pdf`, bytes)
+    return this.openBytes(`${stem(s.name)} (${pages.length === 1 ? `p${pages[0]! + 1}` : `${pages.length}p`}).pdf`, bytes, s.password)
   }
 
   async merge(items: MergeItem[], name: string): Promise<DocInfo> {
@@ -680,6 +686,7 @@ export class Sessions {
     return this.openBytes(name, imagesToPdf(images, rotations ? { ...options, rotations } : options))
   }
 
+  /** Each range as a file of its own in `folder`; a file already there is never replaced ("report - 1-2 (2).pdf"). */
   async split(id: string, ranges: Array<[number, number]>, folder: string): Promise<string[]> {
     const s = this.get(id)
     const parts = splitByRanges(s.bytes, ranges, s.password)
@@ -687,7 +694,7 @@ export class Sessions {
     const written: string[] = []
     for (const [i, part] of parts.entries()) {
       const [from, to] = ranges[i]!
-      const file = join(folder, `${stem(s.name)} - ${from === to ? from + 1 : `${from + 1}-${to + 1}`}.pdf`)
+      const file = freeName(folder, `${stem(s.name)} - ${from === to ? from + 1 : `${from + 1}-${to + 1}`}`, '.pdf')
       // Each part must open again with its pages, and is written through a staging file, as a
       // save is (§93): a failed write never leaves a half-written part behind.
       checkSaved(part, s.password, to - from + 1)
@@ -715,8 +722,8 @@ export class Sessions {
     // One page at a time, so a long document at a high resolution never sits in memory at once.
     for (const [k, page] of list.entries()) {
       const [image] = pdfToImages(s.bytes, [page], format, dpi, s.password, undefined, annotations)
-      const file = join(folder, `${stem(s.name)} - ${String(page + 1).padStart(width, '0')}${list.indexOf(page) !== k ? ` (${k + 1})` : ''}.${format === 'png' ? 'png' : 'jpg'}`)
-      await writeFile(file, image!.data)
+      const file = freeName(folder, `${stem(s.name)} - ${String(page + 1).padStart(width, '0')}`, format === 'png' ? '.png' : '.jpg')
+      await writeStaged(file, image!.data)
       written.push(file)
       progress?.((k + 1) / list.length)
     }

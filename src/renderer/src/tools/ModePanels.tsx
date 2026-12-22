@@ -34,7 +34,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react'
 import { parsePageList } from '@shared/pagelist'
 import type { SavedSignature } from '@shared/ipc'
-import { apply, deletePagesAsking, extractPages, extractPagesAs, openTool, quickTool, setDialog, tc, toast, toggleSide, updateView, useStore, useT, type DocView, type EditTool, type MarkStyle } from '../store'
+import { apply, deletePagesAsking, extractPages, extractPagesAs, insertPdfAsking, openTool, quickTool, setDialog, tc, toast, toggleSide, updateView, useStore, useT, type DocView, type EditTool, type MarkStyle } from '../store'
 import type { Key } from '../i18n'
 import { pickPictureToPlace } from '../components/Shell'
 import { Button, Check, ColourPicker, Field, NumberInput, Section, Select, TextInput } from '../components/ui'
@@ -385,10 +385,7 @@ export function OrganizePanel({ view }: { view: DocView }) {
           icon={<Files size={18} />}
           label={t('insertPdf')}
           hint={none ? t('atTheEnd') : t('afterSelection')}
-          onClick={async () => {
-            const [path] = await window.api.pickPdfs(false)
-            if (path) await apply(info.id, { op: 'insertPdf', at: insertAt, path }, t('insertPdf'))
-          }}
+          onClick={() => void insertPdfAsking(info.id, insertAt)}
         />
       </Section>
       <Section title={t('section.more')}>

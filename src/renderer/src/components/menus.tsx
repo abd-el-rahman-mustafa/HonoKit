@@ -1,5 +1,5 @@
 import { Copy, Crop, FileDown, FileOutput, FilePlus2, Files, KeyRound, Minimize2, Maximize2, Printer, Repeat2, RotateCcw, RotateCw, RefreshCcw, Trash2 } from 'lucide-react'
-import { apply, authorize, goToPage, openTool, replacePagesAsking, resizeThumbs, setDialog, t, tc, THUMB_SIZES, updateView, type DocView } from '../store'
+import { apply, authorize, goToPage, insertPdfAsking, openTool, replacePagesAsking, resizeThumbs, setDialog, t, tc, THUMB_SIZES, updateView, type DocView } from '../store'
 import type { MenuEntry } from './ContextMenu'
 
 /**
@@ -33,10 +33,7 @@ export function pageEntries(view: DocView, pages: number[], where?: 'grid' | 'pa
       label: t('pagesMenu.insertPdf'),
       icon: <Files size={14} />,
       ...locked,
-      onClick: async () => {
-        const [path] = await window.api.pickPdfs(false)
-        if (path) await apply(id, { op: 'insertPdf', at: after, path }, t('insertPdf'))
-      }
+      onClick: () => void insertPdfAsking(id, after)
     },
     { id: 'duplicate', label: tc('pagesMenu.duplicate', n), icon: <Copy size={14} />, ...locked, onClick: () => void apply(id, { op: 'duplicate', pages }, t('duplicate')) },
     'separator',

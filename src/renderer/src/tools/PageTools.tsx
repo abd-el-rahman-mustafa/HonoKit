@@ -7,6 +7,18 @@ import { LivePreview } from '../components/LivePreview'
 import { Button, Check, ColourPicker, Field, NumberInput, Section, Segmented, TextInput } from '../components/ui'
 import { MM, PageScopeField, PositionPicker, ToolFooter, usePageScope } from './common'
 
+/**
+ * Applies the tool, then closes its panel: left open, the preview would show the change twice and a
+ * second click would add it again. After a failure or Stop the panel stays, with its settings.
+ */
+async function applyAndClose(id: string, op: OpInput, label: string): Promise<void> {
+  const { tool } = useStore.getState()
+  const done = await apply(id, op, label)
+  // Another tool or document opened meanwhile is left alone.
+  const now = useStore.getState()
+  if (done && now.tool === tool && now.active === id) openTool(null)
+}
+
 export function RotateTool({ view }: { view: DocView }) {
   const t = useT()
   const scope = usePageScope(view)
@@ -25,7 +37,7 @@ export function RotateTool({ view }: { view: DocView }) {
         <Button
           variant="primary"
           disabled={!op || scope.pages === null}
-          onClick={() => op && void apply(view.info.id, op, t('tool.rotate'))}
+          onClick={() => op && void applyAndClose(view.info.id, op, t('tool.rotate'))}
         >
           {t('act.rotate')}
         </Button>
@@ -124,7 +136,7 @@ export function WatermarkTool({ view }: { view: DocView }) {
         <Button
           variant="primary"
           disabled={!op || scope.pages === null}
-          onClick={() => op && void apply(view.info.id, op, t('tool.watermark'))}
+          onClick={() => op && void applyAndClose(view.info.id, op, t('tool.watermark'))}
         >
           {t('act.watermark')}
         </Button>
@@ -189,7 +201,7 @@ export function PageNumbersTool({ view }: { view: DocView }) {
         <Button
           variant="primary"
           disabled={!op || scope.pages === null}
-          onClick={() => op && void apply(view.info.id, op, t('tool.pageNumbers'))}
+          onClick={() => op && void applyAndClose(view.info.id, op, t('tool.pageNumbers'))}
         >
           {t('act.pageNumbers')}
         </Button>
@@ -331,7 +343,7 @@ export function HeaderFooterTool({ view }: { view: DocView }) {
       </Field>
       <PageScopeField state={scope} />
       <ToolFooter>
-        <Button variant="primary" disabled={!op || scope.pages === null} onClick={() => op && void apply(view.info.id, op, t('tool.headerFooter'))}>
+        <Button variant="primary" disabled={!op || scope.pages === null} onClick={() => op && void applyAndClose(view.info.id, op, t('tool.headerFooter'))}>
           {t('act.headerFooter')}
         </Button>
       </ToolFooter>
@@ -387,7 +399,7 @@ export function CropTool({ view }: { view: DocView }) {
       </div>
       <PageScopeField state={scope} />
       <ToolFooter>
-        <Button variant="primary" disabled={scope.pages === null} onClick={() => void apply(id, op, t('tool.crop'))}>
+        <Button variant="primary" disabled={scope.pages === null} onClick={() => void applyAndClose(id, op, t('tool.crop'))}>
           {t('act.crop')}
         </Button>
       </ToolFooter>
@@ -410,7 +422,7 @@ export function CompressTool({ view }: { view: DocView }) {
       </div>
       <p className="text-[12px] leading-snug text-muted">{t('compressHint')}</p>
       <ToolFooter>
-        <Button variant="primary" onClick={() => void apply(view.info.id, { op: 'compress', level }, t('tool.compress')).then((r) => r && openTool(null))}>
+        <Button variant="primary" onClick={() => void applyAndClose(view.info.id, { op: 'compress', level }, t('tool.compress'))}>
           {t('act.compress')}
         </Button>
       </ToolFooter>
