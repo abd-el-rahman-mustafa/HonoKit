@@ -65,6 +65,7 @@ const api: PowerApi & { updateState(): Promise<UpdateState> } = {
   documentFonts: call('documentFonts'),
   findFont: call('findFont'),
   runBatch: call('runBatch'),
+  stopBatch: call('stopBatch'),
   pdfsIn: call('pdfsIn'),
   pickDigitalId: call('pickDigitalId'),
   createDigitalId: call('createDigitalId'),

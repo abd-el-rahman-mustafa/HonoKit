@@ -507,11 +507,13 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     ])
     return worker.call(
       'runBatch',
-      z.array(pdfPath).min(1).max(2000).parse(files),
+      // A file moved or deleted since it was listed fails alone, with its reason, not the whole run.
+      z.array(z.string().refine((p) => isAbsolute(p) && PDF_EXTENSIONS.has(extname(p).toLowerCase()))).min(1).max(2000).parse(files),
       z.array(step).min(1).max(20).parse(steps),
       z.object({ folder: z.string().refine((p) => isAbsolute(p)).nullable(), suffix: z.string().max(60).refine((s) => !/[\/:*?"<>|]/.test(s)) }).parse(output)
     )
   },
+  stopBatch: () => worker.call('cancel', 'batch'),
   pdfsIn: async (folder) => {
     const dir = z.string().refine((p) => isAbsolute(p)).parse(folder)
     const names = await readdir(dir).catch(() => [] as string[])

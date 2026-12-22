@@ -301,6 +301,15 @@ export interface ApiError {
   values?: Record<string, string | number>
 }
 
+export interface BatchResult {
+  input: string
+  output?: string
+  /** Why the file failed, for the interface to say in its own language. */
+  error?: ApiError
+  /** The step the file failed at; none when it failed before the steps (opening) or after them (saving). */
+  step?: BatchStep['kind']
+}
+
 /** Every call resolves to one of these, so errors cross the process boundary intact. */
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 
@@ -493,8 +502,10 @@ export interface PowerApi {
   printerPreferences(name: string): Promise<Result<boolean>>
   /** Opens Windows Settings → Printers & scanners. */
   printerSettings(): Promise<Result<boolean>>
-  /** Runs a batch workflow over PDF files; each result is a new file, or why it failed. */
-  runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }): Promise<Result<Array<{ input: string; output?: string; error?: string; step?: BatchStep['kind'] }>>>
+  /** Runs a batch workflow over PDF files; each result is a new file, or why it failed. Stopped: only the files it got to. */
+  runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }): Promise<Result<BatchResult[]>>
+  /** Stop: the running batch ends; the files already made stay. */
+  stopBatch(): Promise<Result<void>>
   /** The PDFs directly inside a folder. */
   pdfsIn(folder: string): Promise<string[]>
   /** Where a flat form wants fields (Prepare a form › Detect fields). */

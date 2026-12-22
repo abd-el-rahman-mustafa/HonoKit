@@ -43,7 +43,7 @@ describe('batch workflows', () => {
     writeFileSync(f, await makeRestrictedPdf(1, { copy: false }))
     const [r] = await runBatch([f], [{ kind: 'convert', format: 'txt' }], { folder: join(dir, 'out'), suffix: '' }, () => undefined)
     expect(r!.output).toBeUndefined()
-    expect(r!.error).toMatch(/copying/)
+    expect(r!.error!.key).toBe('error.noCopy')
     expect(existsSync(join(dir, 'out', 'nocopy.txt'))).toBe(false)
   })
 

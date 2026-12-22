@@ -37,6 +37,7 @@
     "src/renderer/src/imageStrings.ts",
     "src/renderer/src/components/quickPlace.ts",
     "src/renderer/src/components/menuPlace.ts",
+    "src/renderer/src/tools/protectNotes.ts",
     "test/**/*.ts"
   ]
 }

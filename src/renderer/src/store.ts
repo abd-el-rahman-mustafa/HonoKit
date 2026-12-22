@@ -242,6 +242,8 @@ interface State {
   panelOpen: boolean
   progress: Progress | null
   busy: string | null
+  /** Stops the window-wide work in `busy`, when it can be stopped (Batch). */
+  busyStop: (() => void) | null
   /**
    * Changes running on a document (Recognize text…), by document: the Working box covers only that
    * document's tab, with Stop; the other tabs stay free to use meanwhile.
@@ -269,6 +271,7 @@ export const useStore = create<State>(() => ({
   panelOpen: true,
   progress: null,
   busy: null,
+  busyStop: null,
   jobs: {},
   opening: window.api.opening ? '' : null,
   toasts: [],
@@ -309,13 +312,15 @@ function unwrap<T>(result: Result<T>): T {
   return result.value
 }
 
+/** An error from the engine in the interface's own words and language. */
+export function errorText({ code, message, key, values }: ApiError): string {
+  // The engine named a more precise sentence of ours (Replace: why nothing was replaced).
+  if (key && hasKey(key)) return t(key, values)
+  return t(errorKey(code), { message })
+}
+
 function messageFor(error: unknown): string {
-  if (error instanceof Failure) {
-    // The engine named a more precise sentence of ours (Replace: why nothing was replaced).
-    const { key, values } = error.error
-    if (key && hasKey(key)) return t(key, values)
-    return t(errorKey(error.error.code), { message: error.error.message })
-  }
+  if (error instanceof Failure) return errorText(error.error)
   return t('error.internal', { message: error instanceof Error ? error.message : String(error) })
 }
 
@@ -362,16 +367,16 @@ export async function commitTyping(id?: string): Promise<boolean> {
   return ok
 }
 
-async function busy<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
+async function busy<T>(label: string, work: () => Promise<T>, stop: (() => void) | null = null): Promise<T | undefined> {
   await commitTyping()
-  set({ busy: label })
+  set({ busy: label, busyStop: stop })
   try {
     return await work()
   } catch (error) {
     toast('error', messageFor(error))
     return undefined
   } finally {
-    set({ busy: null })
+    set({ busy: null, busyStop: null })
   }
 }
 
@@ -998,9 +1003,16 @@ export function resizeThumbs(id: string, where: 'grid' | 'panel', grow: boolean)
   updateView(id, where === 'grid' ? { gridSize: next } : { thumbSize: next })
 }
 
-/** Runs a call with the busy indicator; a failure is shown as a toast and gives undefined. */
-export async function runBusy<T>(label: string, make: () => Promise<Result<T>>): Promise<T | undefined> {
-  return busy(label, async () => unwrap(await make()))
+/** Runs a call with the busy indicator; a failure is shown as a toast and gives undefined. With `stop`, the indicator has Stop. */
+export async function runBusy<T>(label: string, make: () => Promise<Result<T>>, stop?: () => void): Promise<T | undefined> {
+  return busy(label, async () => unwrap(await make()), stop)
+}
+
+/** Stop on the window-wide Working box: it says so until the work in hand has ended. */
+export function stopBusy(): void {
+  const stop = get().busyStop
+  set({ busyStop: null, busy: t('job.stopping') })
+  stop?.()
 }
 
 /** A new document from a tool (merged, scanned, pictures…) opens in the reader; a blank page or a template (`reading` false) in the editor. */

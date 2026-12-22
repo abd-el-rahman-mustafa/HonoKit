@@ -1,29 +1,32 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import type { BatchStep } from '@shared/ipc'
+import type { BatchResult, BatchStep } from '@shared/ipc'
 import type { OpInput } from '@shared/ops'
 import { PdfError } from '@engine/errors'
 import { free, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL } from '@engine/mupdf'
 import { exportOffice } from '@engine/office'
-import { applyOperation, assertCanCopy } from '@ops/index'
+import { madeUpPassword } from '@engine/security'
+import { applyOperation, assertCanCopy, withKey } from '@ops/index'
+import { apiError } from './apiError'
 
 /**
  * Batch workflows (docs/decisions.md §54), as Acrobat's Action Wizard and iLovePDF's batch: the
  * same chain of steps over many files. Every file is read, changed step by step in memory and
  * written under a new name — beside the original or in a chosen folder — so no original is
- * ever overwritten. One file failing does not stop the others.
+ * ever overwritten. One file failing does not stop the others. Stopped (`signal`), the file in
+ * hand is dropped, or finished when it is already past its steps, and the results so far are returned.
  */
 
-export interface BatchResult {
-  input: string
-  output?: string
-  error?: string
-  /** The step the file failed at; none when it failed before the steps (opening) or after them (saving). */
-  step?: BatchStep['kind']
+/** What went wrong with one file, named so the interface has its own words for it. */
+function reasonOf(error: unknown, step: BatchStep['kind'] | undefined): ReturnType<typeof apiError> {
+  // Reading or writing a file: the system's answer (ENOENT, EBUSY…) is English and carries the whole path.
+  if (error instanceof Error && 'syscall' in error) return { code: 'io', message: error.message }
+  if (step === 'convert' && error instanceof PdfError && error.code === 'unsupported' && !('key' in error)) return apiError(withKey(error, 'error.nothingToConvert'))
+  return apiError(error)
 }
 
-function opFor(step: BatchStep, pages: number): OpInput | null {
+function opFor(step: BatchStep, pages: number, ownerPassword: string | undefined): OpInput | null {
   switch (step.kind) {
     case 'compress':
       return { op: 'compress', level: step.level }
@@ -36,7 +39,7 @@ function opFor(step: BatchStep, pages: number): OpInput | null {
     case 'rotate':
       return { op: 'rotate', pages: Array.from({ length: pages }, (_, i) => i), angle: step.angle }
     case 'protect':
-      return { op: 'protect', userPassword: step.password }
+      return { op: 'protect', userPassword: step.password, ownerPassword }
     case 'convert':
       return null
   }
@@ -49,15 +52,23 @@ function freeName(folder: string, stem: string, ext: string): string {
   return path
 }
 
-export async function runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }, progress: (fraction: number, message?: string) => void): Promise<BatchResult[]> {
+export async function runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }, progress: (fraction: number, message?: string) => void, signal?: AbortSignal): Promise<BatchResult[]> {
   const results: BatchResult[] = []
+  /** Lets Stop's message in (most steps hold the thread), and ends here once it came. */
+  const stopPoint = async (): Promise<void> => {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (signal?.aborted) throw new PdfError('cancelled', 'Cancelled.')
+  }
   const convert = steps.find((s): s is Extract<BatchStep, { kind: 'convert' }> => s.kind === 'convert')
   const changes = steps.filter((s) => s.kind !== 'convert')
   for (const [i, file] of files.entries()) {
     progress(i / files.length, `${i + 1}/${files.length} · ${basename(file)}`)
     let current: BatchStep['kind'] | undefined
     try {
+      await stopPoint()
       let bytes: Uint8Array = new Uint8Array(await readFile(file))
+      // What opens `bytes` with every right: after Protect, the permissions password made up for it.
+      let password: string | undefined
       const doc = openPdf(bytes)
       const locked = needsOpenPassword(doc)
       const pages = doc.countPages()
@@ -70,18 +81,22 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
         current = undefined
       }
       for (const step of changes) {
-        const op = opFor(step, pages)
+        await stopPoint()
+        const next = step.kind === 'protect' ? madeUpPassword() : password
+        const op = opFor(step, pages, next)
         current = step.kind
-        if (op) bytes = (await applyOperation(bytes, op)).bytes
+        if (op) bytes = (await applyOperation(bytes, op, { password, signal })).bytes
+        password = next
         current = undefined
       }
       const folder = output.folder ?? dirname(file)
       await mkdir(folder, { recursive: true })
       const stem = `${basename(file, extname(file))}${output.suffix}`
       if (convert) {
+        await stopPoint()
         const target = freeName(folder, stem, `.${convert.format}`)
         current = 'convert'
-        const r = await exportOffice(bytes, { format: convert.format, layout: convert.layout ?? 'exact', removeTatweel: true, digits: 'keep', pageBreaks: false, pictureFolder: `${basename(target, extname(target))}_pictures` })
+        const r = await exportOffice(bytes, { format: convert.format, layout: convert.layout ?? 'exact', removeTatweel: true, digits: 'keep', pageBreaks: false, pictureFolder: `${basename(target, extname(target))}_pictures` }, password, { signal })
         await writeFile(target, r.bytes)
         if (r.extra.length) {
           const pictures = join(folder, `${basename(target, extname(target))}_pictures`)
@@ -91,7 +106,7 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
         current = undefined
         results.push({ input: file, output: target })
       } else {
-        const final = openPdf(bytes)
+        const final = openPdf(bytes, password)
         let out: Uint8Array
         try {
           out = saveBytes(final, SAVE_FINAL)
@@ -103,7 +118,8 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
         results.push({ input: file, output: target })
       }
     } catch (error) {
-      results.push({ input: file, error: error instanceof Error ? error.message : String(error), ...(current ? { step: current } : {}) })
+      if (signal?.aborted && error instanceof PdfError && error.code === 'cancelled') break
+      results.push({ input: file, error: reasonOf(error, current), ...(current ? { step: current } : {}) })
     }
   }
   progress(1)

@@ -30,11 +30,15 @@ export function permissionsValue(o: Pick<ProtectOptions, 'allowPrint' | 'allowCo
  * arguments found"). Refuse it up front with a reason a person can act on.
  */
 function assertUsablePassword(password: string, which: string): void {
-  if (preparedPassword(password).includes(',')) throw new PdfError('bad-arguments', `The ${which} password cannot contain a comma.`)
+  // The interface's own sentence travels with the refusal (ApiError.key).
+  const refuse = (key: string, message: string): never => {
+    throw Object.assign(new PdfError('bad-arguments', message), { key })
+  }
+  if (preparedPassword(password).includes(',')) refuse('passwordComma', `The ${which} password cannot contain a comma.`)
   // Readers key the file on the first 127 bytes (UTF-8) only: a longer open password could equal
   // the permissions password where it counts, and opening with it would lift every restriction.
-  if (passwordBytes(password) > 127) throw new PdfError('bad-arguments', `The ${which} password is too long.`)
-  if (!preparedPassword(password)) throw new PdfError('bad-arguments', `The ${which} password has no characters a reader would use.`)
+  if (passwordBytes(password) > 127) refuse('error.passwordTooLong', `The ${which} password is too long.`)
+  if (!preparedPassword(password)) refuse('error.passwordUnusable', `The ${which} password has no characters a reader would use.`)
 }
 
 /**
@@ -53,6 +57,11 @@ function refuseSigned(doc: PdfDoc): void {
   if (isSigned(doc)) throw new PdfError('signed', 'This file is digitally signed; changing its password would break the signatures.')
 }
 
+/** A permissions password nobody chose. Work that goes on with the protected file must keep it: the open password alone does not lift the restrictions. */
+export function madeUpPassword(): string {
+  return randomBytes(24).toString('base64url')
+}
+
 export function protectPdf(bytes: Uint8Array, o: ProtectOptions, password?: string): Uint8Array {
   // An open password, or only a permissions password (the file opens for anyone, and only
   // that password lifts the restrictions) — Acrobat's Viewing and Editing modes.
@@ -64,7 +73,7 @@ export function protectPdf(bytes: Uint8Array, o: ProtectOptions, password?: stri
     throw new PdfError('bad-arguments', 'The permissions password must be different from the open password.')
   // Written as Acrobat keys it (SASLprep), so Acrobat opens it with the same text; we try both.
   const user = preparedPassword(o.userPassword)
-  const owner = o.ownerPassword ? preparedPassword(o.ownerPassword) : randomBytes(24).toString('base64url')
+  const owner = o.ownerPassword ? preparedPassword(o.ownerPassword) : madeUpPassword()
   const doc = openPdf(bytes, password)
   try {
     refuseSigned(doc)
