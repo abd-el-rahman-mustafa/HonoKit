@@ -29,7 +29,7 @@ function hitsOn(bytes: Uint8Array, query: string): number {
 function redactHits(bytes: Uint8Array, words: string[]): string[] {
   const doc = openPdf(bytes)
   try {
-    return findToRedact(doc, { words, patterns: [], wholeWords: true }).map((h) => h.text)
+    return findToRedact(doc, { words, patterns: [], wholeWords: true }).hits.map((h) => h.text)
   } finally {
     free(doc)
   }

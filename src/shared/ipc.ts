@@ -161,6 +161,15 @@ export interface TextSpan {
   style: { bold?: boolean; italic?: boolean; underline?: boolean; colour?: string; size?: number; family?: string }
 }
 
+/** What Redact's search found (engine/redact.ts, findToRedact). */
+export interface RedactSearch {
+  hits: Array<{ page: number; boxes: Array<[number, number, number, number]>; text: string; context: string }>
+  /** With "Whole words": matches that are part of a longer word, not in `hits`. */
+  inside: number
+  /** When nothing was found: pages with no text to search until it is recognised. */
+  noText: number
+}
+
 export interface TextSelection {
   text: string
   boxes: Array<[number, number, number, number]>
@@ -512,7 +521,7 @@ export interface PowerApi {
   /** The form fields of a page (all pages without `page`). */
   formFields(id: string, page?: number): Promise<Result<FormFieldInfo[]>>
   /** Finds words or patterns to redact (Redact › Find text). */
-  redactFind(id: string, query: { words: string[]; patterns: Array<'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'>; wholeWords: boolean }): Promise<Result<Array<{ page: number; boxes: Array<[number, number, number, number]>; text: string; context: string }>>>
+  redactFind(id: string, query: { words: string[]; patterns: Array<'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'>; wholeWords: boolean }): Promise<Result<RedactSearch>>
   /** The redaction marks waiting to be applied. */
   redactMarks(id: string): Promise<Result<Array<{ page: number; box: [number, number, number, number] }>>>
   /** Create PDF: Word, Excel, PowerPoint, web pages and text files as new PDFs (combined into one if asked). */

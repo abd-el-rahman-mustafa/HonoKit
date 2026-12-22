@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Result, ShareFile } from '@shared/ipc'
 import { formatBytes } from '../i18n'
-import { commitTyping, toast, useStore, useT, type DocView } from '../store'
+import { commitTyping, marksChecked, toast, useStore, useT, type DocView } from '../store'
 import { Spinner } from './ui'
 
 /**
@@ -15,7 +15,7 @@ import { Spinner } from './ui'
  * shared; the document is not saved behind the person's back.
  */
 export function ShareMenu({ view }: { view: DocView }) {
-  return <ShareButton name={view.info.name} prepare={async () => (await commitTyping(view.info.id), window.api.shareFile(view.info.id))} version={`${view.info.id}-${view.info.revision}`} />
+  return <ShareButton name={view.info.name} allowed={() => marksChecked(view.info.id, 'share')} prepare={async () => (await commitTyping(view.info.id), window.api.shareFile(view.info.id))} version={`${view.info.id}-${view.info.revision}`} />
 }
 
 /** The picture viewer's Share (§75): the picture file itself. */
@@ -23,8 +23,8 @@ export function SharePictureMenu({ path, name }: { path: string; name: string })
   return <ShareButton name={name} picture prepare={() => window.api.sharePicture(path)} version={path} />
 }
 
-/** The Share button and its menu, for any file `prepare` readies; `version` changes when the file does. */
-function ShareButton({ name, picture, prepare, version }: { name: string; picture?: boolean; prepare: () => Promise<Result<ShareFile>>; version: string }) {
+/** The Share button and its menu, for any file `prepare` readies; `version` changes when the file does. `allowed` is asked before the menu opens. */
+function ShareButton({ name, picture, allowed, prepare, version }: { name: string; picture?: boolean; allowed?: () => Promise<boolean>; prepare: () => Promise<Result<ShareFile>>; version: string }) {
   const t = useT()
   const language = useStore((s) => s.settings?.language ?? 'en')
   const [open, setOpen] = useState(false)
@@ -60,6 +60,11 @@ function ShareButton({ name, picture, prepare, version }: { name: string; pictur
     }
   }, [open, version]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const toggle = async (): Promise<void> => {
+    if (open) setOpen(false)
+    else if (!allowed || (await allowed())) setOpen(true)
+  }
+
   const act = async (action: 'sheet' | 'email' | 'copy' | 'folder'): Promise<void> => {
     if (!file) return
     const r = button.current?.getBoundingClientRect()
@@ -84,7 +89,7 @@ function ShareButton({ name, picture, prepare, version }: { name: string; pictur
         type="button"
         title={t('share.title')}
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => void toggle()}
         className={clsx('ms-1 inline-flex h-8 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium', open ? 'border-accent bg-accent-soft text-accent' : 'border-line hover:bg-surface-2')}
         data-share-button=""
       >

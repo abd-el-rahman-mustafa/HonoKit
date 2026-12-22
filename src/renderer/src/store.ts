@@ -221,7 +221,10 @@ export type Dialog =
   | { kind: 'savePages'; docId: string; pages?: number[] }
   /** The page menu's dialogs (Acrobat's Extract / Delete / Rotate / Replace Pages…), the pages filled in. */
   | { kind: 'pages'; action: 'extract' | 'delete' | 'rotate' | 'replace'; docId: string; pages: number[]; source?: PageSource }
-  | { kind: 'confirm'; title: string; message: string; action: string; danger: boolean; resolve: (ok: boolean) => void }
+  /** `back`: a warning whose safe answer is to go back; that button carries this label and the focus. */
+  | { kind: 'confirm'; title: string; message: string; action: string; danger: boolean; back?: string; resolve: (ok: boolean) => void }
+  /** Something the person must have read: it stays until they close it. */
+  | { kind: 'notice'; title: string; message: string; close: () => void }
   /** A web or email link in a document, asked about before it opens (§81). */
   | { kind: 'link'; link: SafeLink; resolve: (choice: { open: boolean; always: boolean }) => void }
   /** Unsaved documents about to be closed: one tab, or all of them when the window closes. */
@@ -535,7 +538,7 @@ export async function openWebLink(address: string): Promise<void> {
 }
 
 /** Asks the person to confirm something that changes a lot at once (Acrobat asks before deleting pages). */
-export function confirmAction(title: string, message: string, action: string, danger = true): Promise<boolean> {
+export function confirmAction(title: string, message: string, action: string, danger = true, back?: string): Promise<boolean> {
   return new Promise((resolve) =>
     set({
       dialog: {
@@ -544,6 +547,7 @@ export function confirmAction(title: string, message: string, action: string, da
         message,
         action,
         danger,
+        ...(back ? { back } : {}),
         resolve: (ok) => {
           set({ dialog: null })
           resolve(ok)
@@ -551,6 +555,22 @@ export function confirmAction(title: string, message: string, action: string, da
       }
     })
   )
+}
+
+/** A message that stays until it is closed, for what a passing toast must not carry. A dialog it covers comes back. */
+function notice(title: string, message: string): void {
+  const before = get().dialog
+  set({ dialog: { kind: 'notice', title, message, close: () => set({ dialog: before }) } })
+}
+
+/**
+ * Before a file is saved or shared: redaction marks not applied yet only outline the text, which is
+ * still in the file, so the person is warned. True when there are none, or they go on anyway.
+ */
+export async function marksChecked(id: string, action: 'save' | 'share'): Promise<boolean> {
+  const marks = await window.api.redactMarks(id)
+  if (!marks.ok || marks.value.length === 0) return true
+  return confirmAction(t('redact.unappliedTitle'), t('redact.unappliedMessage'), t(action === 'save' ? 'redact.saveAnyway' : 'redact.shareAnyway'), true, t('redact.goBack'))
 }
 
 /** Deletes pages after asking, as Acrobat does; the last page can never be deleted. */
@@ -782,6 +802,7 @@ export function saveWillCopy(id: string): boolean {
  * Acrobat does. A new document, or Save as…, asks where.
  */
 export async function save(id: string, as = false): Promise<boolean> {
+  if (!get().docs[id] || !(await marksChecked(id, 'save'))) return false
   const view = get().docs[id]
   if (!view) return false
   let path: string | undefined
@@ -876,7 +897,8 @@ export async function apply(id: string, op: OpInput, label: string): Promise<App
     putDoc(value.doc, false)
     const note = noteText(value.note)
     const missingFont = value.note?.key === 'note.fontSimilar' ? String(value.note.values?.font ?? '') : ''
-    if (note) toast('info', note, missingFont ? { label: t('font.find'), run: () => void window.api.findFont(missingFont) } : undefined)
+    if (value.note?.key === 'note.redactLeftover') notice(t('redact.leftoverTitle'), note!)
+    else if (note) toast('info', note, missingFont ? { label: t('font.find'), run: () => void window.api.findFont(missingFont) } : undefined)
     return value
   } catch (error) {
     toast('error', messageFor(error))

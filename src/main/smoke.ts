@@ -1054,20 +1054,36 @@ export async function runSmoke(window: BrowserWindow, openFiles: (paths: string[
       // Redact: find a word, mark what was found, apply (confirmed), and the marks are gone.
       if ((await clickIn('[data-global-bar]', labels.allTools ?? 'All tools')) && (await clickIn('[data-all-tools]', labels.redact ?? 'Redact'))) {
         await wait(800)
-        await js(`(() => {
-          const area = document.querySelector('[data-tool-panel] textarea')
-          const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
-          set.call(area, 'fox')
-          area.dispatchEvent(new Event('input', { bubbles: true }))
-        })()`)
-        await wait(200)
-        await clickIn('[data-tool-panel]', labels.redactFind ?? 'Find')
-        await wait(1200)
+        const findWord = async (word: string): Promise<void> => {
+          await js(`(() => {
+            const area = document.querySelector('[data-tool-panel] textarea')
+            const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+            set.call(area, ${JSON.stringify(word)})
+            area.dispatchEvent(new Event('input', { bubbles: true }))
+          })()`)
+          await wait(200)
+          await clickIn('[data-tool-panel]', labels.redactFind ?? 'Find')
+          await wait(1200)
+        }
+        // Part of a word, with "Whole words only" on: nothing is marked, and the panel says so.
+        await findWord('ox')
+        steps.push(`redact inside longer words: ${await js<string>("document.querySelector('[data-redact-inside]')?.getAttribute('data-redact-inside') ?? 'NOT SHOWN'")}`)
+        await shot('24-redact-inside-words')
+        await findWord('fox')
         await shot('24a-redact-found')
         await js(`(() => { const b = [...document.querySelectorAll('[data-redact-results] button')].pop(); b?.click() })()`)
         await wait(2500)
         await shot('24b-redact-marked')
         const marked = await js<string>("document.querySelector('[data-redact-count]')?.getAttribute('data-redact-count') ?? '0'")
+        // Share and Save warn while the marks are not applied; Go back shares and saves nothing.
+        for (const [name, button] of [['share', '[data-share-button]'], ['save', 'button[title$="(Ctrl+S)"]']] as const) {
+          await js(`document.querySelector(${JSON.stringify(button)})?.click()`)
+          await wait(600)
+          await shot(`24b-redact-${name}-warning`)
+          const asked = await js<boolean>("(() => { const b = document.querySelector('[role=dialog] [data-confirm]')?.previousElementSibling; b?.click(); return !!b })()")
+          await wait(500)
+          steps.push(`redact ${name} warning: ${asked ? 'shown' : 'NOT SHOWN'}, then ${(await js<boolean>("!!document.querySelector('[role=dialog], [data-share-menu]')")) ? 'STILL OPEN' : 'back'}`)
+        }
         await clickIn('[data-tool-footer]', labels.actRedact ?? 'Apply redactions')
         await wait(500)
         await shot('24c-redact-confirm')

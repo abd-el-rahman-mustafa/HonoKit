@@ -54,7 +54,7 @@ describe('WinAnsi bytes 0xAD and 0xA0', () => {
     const doc = openPdf(bytes)
     try {
       expect(searchLines(extractLines(doc, 0), 'well-known', 0)).toHaveLength(1)
-      expect(findToRedact(doc, { words: ['well-known'], patterns: [], wholeWords: true })).toHaveLength(1)
+      expect(findToRedact(doc, { words: ['well-known'], patterns: [], wholeWords: true }).hits).toHaveLength(1)
     } finally {
       free(doc)
     }
