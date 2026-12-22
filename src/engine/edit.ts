@@ -14,6 +14,7 @@ import { covers, NATIVE_PREFIX, nativeFont, nativeTJ, nativeWidth, type NativeFo
 import { embeddedFont, installedFamily, isStandardFamily } from './docfonts'
 import { UNMAPPED, unreadable } from './text'
 import { hardLines } from './rows'
+import { stopPoint } from './stop'
 import { carryStyles, isMarker, mark, paletteOf, plainText, segments, spansOf, unmark, type RunStyle, type StyledSpan } from './richtext'
 
 /**
@@ -999,13 +1000,8 @@ export async function formatAllText(
     let dropped = 0
     let mixed = 0
     let skipped = 0
-    // Lets Stop arrive, then ends the work if it did: the document stays as it was.
-    const pause = async (): Promise<void> => {
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      if (run.signal?.aborted) throw new PdfError('cancelled', 'Cancelled.')
-    }
     for (const [n, pageIndex] of targets.entries()) {
-      await pause()
+      await stopPoint(run.signal)
       run.progress?.(n / targets.length)
       const all = paragraphs(styledLines(doc, pageIndex)).filter((p) => p.text.trim())
       const paras = readableOnly(all)
@@ -1026,7 +1022,7 @@ export async function formatAllText(
       const overlay = await PDFDocument.create()
       const sheet = overlay.addPage([frame.width, frame.height])
       for (const [k, p] of paras.entries()) {
-        await pause()
+        await stopPoint(run.signal)
         run.progress?.((n + k / paras.length) / targets.length)
         const size = change.size ?? Math.round(p.style.size * (change.scale ?? 1) * 2) / 2
         const style: TextStyle = {

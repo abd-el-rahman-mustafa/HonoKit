@@ -2,6 +2,7 @@ import { PdfError } from './errors'
 import { replaceText, type Box } from './edit'
 import { free, openPdf } from './mupdf'
 import { paragraphs, styledLines, type Paragraph } from './paragraphs'
+import { stopPoint } from './stop'
 import { matchUnits, type MatchOptions } from './text'
 
 /**
@@ -110,7 +111,8 @@ export async function replaceInText(
   options: MatchOptions,
   scope: ReplaceScope = {},
   password?: string,
-  progress?: (done: number) => void
+  progress?: (done: number) => void,
+  signal?: AbortSignal
 ): Promise<ReplaceResult> {
   if (!query.trim()) throw new PdfError('bad-arguments', 'Type the words to find.')
   let current = bytes
@@ -120,6 +122,7 @@ export async function replaceInText(
   free(doc)
   const pages = scope.only ? [scope.only.page] : (scope.pages ?? Array.from({ length: count }, (_, i) => i)).filter((i) => i >= 0 && i < count)
   for (const [n, pageIndex] of pages.entries()) {
+    await stopPoint(signal)
     // The page's paragraphs as they are before this page's changes; each is then edited by its
     // first line's box, which the edits of other paragraphs do not move.
     const before = openPdf(current, password)
@@ -151,6 +154,8 @@ export async function replaceInText(
         if (!chosen.length) continue
       }
       const text = applySpans(p.text, chosen, replacement)
+      // Before the edit, not within it: a paragraph that fails is skipped, Stop ends the whole work.
+      await stopPoint(signal)
       try {
         // The paragraph keeps to its own column and lines: new words that do not fit would run into
         // what follows (a headline onto the body, a line into the next column), so that paragraph

@@ -249,7 +249,7 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return { bytes: r.bytes, note: r.pages === 0 ? { key: 'note.ocrNothing' } : { key: 'note.ocr', values: { pages: r.pages, lines: r.lines, skipped: r.skipped } } }
     }
     case 'replaceAll': {
-      const r = await replaceInText(bytes, op.find, op.replace, { matchCase: op.matchCase, wholeWords: op.wholeWords }, { ...(op.pages ? { pages: op.pages } : {}), ...(op.only ? { only: op.only } : {}) }, password, (f) => progress?.(f, op.op))
+      const r = await replaceInText(bytes, op.find, op.replace, { matchCase: op.matchCase, wholeWords: op.wholeWords }, { ...(op.pages ? { pages: op.pages } : {}), ...(op.only ? { only: op.only } : {}) }, password, (f) => progress?.(f, op.op), signal)
       const values = { count: r.replaced, paragraphs: r.paragraphs, skipped: r.skipped.length, unified: r.unified }
       if (!r.replaced && !r.skipped.length) throw new PdfError('bad-arguments', `"${op.find}" was not found.`)
       if (!r.replaced) {

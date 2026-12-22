@@ -240,6 +240,17 @@ describe('Format all text leaves text it cannot read', () => {
   })
 })
 
+describe('Replace all can be stopped', () => {
+  it('while it runs, on many pages or within one', async () => {
+    for (const pages of [30, 1]) {
+      const stop = new AbortController()
+      const work = applyOperation(await makeLatinPdf(pages), { op: 'replaceAll', find: 'a', replace: 'o' }, { signal: stop.signal })
+      setTimeout(() => stop.abort(), 0)
+      await expect(work, `${pages} pages`).rejects.toMatchObject({ code: 'cancelled' })
+    }
+  })
+})
+
 describe('Format all text can be watched and stopped', () => {
   it('reports progress from page to page', async () => {
     const seen: number[] = []
