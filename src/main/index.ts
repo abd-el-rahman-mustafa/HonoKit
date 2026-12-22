@@ -120,6 +120,7 @@ function openFiles(requests: OpenRequest[]): void {
  * attention") instead; being topmost for a moment is the usual way round it (decisions §49).
  */
 function bringForward(win: BrowserWindow): void {
+  if (hiddenRun) return
   if (win.isMinimized()) win.restore()
   if (!win.isVisible()) return // still starting: ready-to-show will show it
   win.setAlwaysOnTop(true)
@@ -783,6 +784,13 @@ ipcMain.on(IPC.unsaved, (_event, value: unknown) => {
 
 // --- the window --------------------------------------------------------------------
 
+/**
+ * A test run stays out of the way of whoever is using the PC: off the screen and the taskbar,
+ * and never in front. The window is still shown, so it draws and takes screenshots as usual.
+ * POWERPDF_SMOKE_SHOW=1 puts it on the screen, to watch a run.
+ */
+const hiddenRun = !!smokeFolder && !process.env.POWERPDF_SMOKE_SHOW
+
 function createWindow(): void {
   window = new BrowserWindow({
     width: Number(process.env.POWERPDF_SMOKE_WIDTH) || 1280,
@@ -805,7 +813,13 @@ function createWindow(): void {
     }
   })
 
-  window.once('ready-to-show', () => window?.show())
+  window.once('ready-to-show', () => {
+    if (!hiddenRun || !window) return window?.show()
+    window.setSkipTaskbar(true)
+    window.setFocusable(false)
+    window.setPosition(-20_000, -20_000)
+    window.showInactive()
+  })
   window.webContents.on('did-finish-load', () => {
     const first = !rendererReady
     rendererReady = true
