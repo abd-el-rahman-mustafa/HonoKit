@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { FORMATS, type FormatId } from './imageFormats'
+import { format, FORMATS, type FormatId } from './imageFormats'
 
 /**
  * What an image tool asks the worker to do with one picture (decisions §69). Every tool is the
@@ -151,7 +151,12 @@ export const OutputSchema = z.object({
   /** Keep every frame of an animation when the output format can hold one. */
   keepAnimation: z.boolean().optional(),
   /** Compress: when the result is not smaller than the original in the same format, keep the original. */
-  neverLarger: z.boolean().optional()
+  neverLarger: z.boolean().optional(),
+  /**
+   * Image info's "remove the metadata": the details are taken out of the file and the picture data is
+   * not encoded again, where the format allows it (JPG, PNG, WebP, GIF); others are written anew.
+   */
+  detailsOnly: z.boolean().optional()
 })
 export type Output = z.infer<typeof OutputSchema>
 
@@ -166,6 +171,22 @@ export const ImageJobSchema = z.object({
   output: OutputSchema
 })
 export type ImageJob = z.infer<typeof ImageJobSchema>
+
+/** The format a picture is written in for "same format": its own when that can be written. */
+export function sameFormat(picture: { format: FormatId; hasAlpha: boolean }): FormatId {
+  const own = format(picture.format)
+  if (own.write && own.id !== 'pdf') return own.id
+  return picture.hasAlpha ? 'png' : 'jpg'
+}
+
+/**
+ * Whether a job works on every frame of a picture. The AI steps work on one picture, and the pages of
+ * a TIFF or a PDF are not an animation: those give their first frame or page only.
+ */
+export function keepsFrames(picture: { format: FormatId; frames: number; hasAlpha: boolean }, job: ImageJob): boolean {
+  const target = job.output.format === 'same' ? sameFormat(picture) : job.output.format
+  return !job.ai && picture.frames > 1 && format(target).animation === true && job.output.keepAnimation !== false && picture.format !== 'pdf' && picture.format !== 'tiff'
+}
 
 /** Several pictures as one animation (Make GIF). */
 export const AnimateSchema = z.object({
@@ -234,6 +255,8 @@ export interface ImageRunResult extends ImageResult {
   quality?: number
   missedTarget?: boolean
   unchanged?: boolean
+  /** With `unchanged`: the picture was kept, but its details (camera, location …) were removed. */
+  cleaned?: boolean
   method?: ImageMethod
   /** How long the work took, in milliseconds. */
   ms?: number

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { ColorSpace, Density, ImageMagick, initializeImageMagick, MagickFormat, MagickImage, MagickImageCollection, MagickReadSettings, type IMagickImage } from '@imagemagick/magick-wasm'
+import sharp from 'sharp'
+import { ColorProfile, ColorSpace, Density, DensityUnit, ImageMagick, initializeImageMagick, MagickFormat, MagickImage, MagickImageCollection, MagickReadSettings, type IMagickImage } from '@imagemagick/magick-wasm'
 
 /**
  * ImageMagick, compiled to WebAssembly (@imagemagick/magick-wasm, Apache-2.0): the engine for
@@ -44,8 +45,36 @@ export function magickFormat(name: string): MagickFormat {
   return match
 }
 
-function rgbaOf(image: IMagickImage): Uint8Array {
-  // CMYK pictures (print PSDs, TIFFs, JPEGs) are turned into RGB first; read as they are, their
+let srgb: Promise<ColorProfile | null> | null = null
+
+/** The sRGB profile built into sharp, taken from a picture it tags with it. */
+function srgbProfile(): Promise<ColorProfile | null> {
+  srgb ??= (async () => {
+    const tagged = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#000000' } }).withIccProfile('srgb').png().toBuffer()
+    const { icc } = await sharp(tagged).metadata()
+    return icc ? new ColorProfile(new Uint8Array(icc)) : null
+  })()
+  return srgb
+}
+
+/** Dots per inch, whichever unit the file uses; null when it gives none (or only an aspect ratio). */
+function densityOf(image: IMagickImage): number | null {
+  const { x, units } = image.density
+  const dpi = units === DensityUnit.PixelsPerInch ? x : units === DensityUnit.PixelsPerCentimeter ? x * 2.54 : 0
+  return dpi > 25.4 ? Math.round(dpi) : null
+}
+
+function rgbaOf(image: IMagickImage, target: ColorProfile | null): Uint8Array {
+  // Colours are converted by the profile in the file (Display P3 photos, print CMYK), as sharp does
+  // for the formats it reads. A profile that does not fit the picture leaves it as it is.
+  if (target) {
+    try {
+      image.transformColorSpace(target)
+    } catch {
+      // Read without its profile, below.
+    }
+  }
+  // Other CMYK pictures (print PSDs, TIFFs, JPEGs) are turned into RGB first; read as they are, their
   // channels come out as an inverted-looking negative.
   if (image.colorSpace === ColorSpace.CMYK) image.colorSpace = ColorSpace.sRGB
   return image.getPixels((pixels) => pixels.toByteArray(0, 0, image.width, image.height, 'RGBA')) ?? new Uint8Array(image.width * image.height * 4)
@@ -54,17 +83,20 @@ function rgbaOf(image: IMagickImage): Uint8Array {
 /**
  * Decodes a file. `allFrames` keeps every frame (animations, multi-page files); otherwise only
  * the picture people expect: a Photoshop file's flattened composite, an icon's largest size,
- * a photo turned upright by its EXIF orientation.
+ * a photo turned upright by its EXIF orientation. `useProfile` converts the colours to sRGB by the
+ * file's own profile; not for camera RAW, which LibRaw has already developed to sRGB.
  */
-export async function magickDecode(bytes: Uint8Array, hint: string | undefined, allFrames: boolean): Promise<MagickDecoded> {
+export async function magickDecode(bytes: Uint8Array, hint: string | undefined, allFrames: boolean, useProfile = true): Promise<MagickDecoded> {
   await startMagick()
+  const target = useProfile ? await srgbProfile() : null
   const settings = new MagickReadSettings(hint ? { format: magickFormat(hint) } : {})
   if (!allFrames || hint === 'PSD' || hint === 'XCF') {
     // Photoshop and GIMP files read as one picture give the merged image, not the layers.
-    if (hint === 'ICO' || hint === 'CUR') return largestIcon(bytes, settings)
+    if (hint === 'ICO' || hint === 'CUR') return largestIcon(bytes, settings, target)
     return ImageMagick.read(bytes, settings, (image) => {
       image.autoOrient()
-      return { frames: [{ data: rgbaOf(image), width: image.width, height: image.height, delay: 0 }], loop: 0, format: String(image.format), density: image.density?.x || null }
+      const density = densityOf(image)
+      return { frames: [{ data: rgbaOf(image, target), width: image.width, height: image.height, delay: 0 }], loop: 0, format: String(image.format), density }
     })
   }
   const collection = MagickImageCollection.create()
@@ -75,23 +107,23 @@ export async function magickDecode(bytes: Uint8Array, hint: string | undefined, 
     return {
       frames: collection.map((image) => {
         image.autoOrient()
-        return { data: rgbaOf(image), width: image.width, height: image.height, delay: image.animationDelay }
+        return { data: rgbaOf(image, target), width: image.width, height: image.height, delay: image.animationDelay }
       }),
       loop: first.animationIterations,
       format: String(first.format),
-      density: first.density?.x || null
+      density: densityOf(first)
     }
   } finally {
     collection.dispose()
   }
 }
 
-function largestIcon(bytes: Uint8Array, settings: MagickReadSettings): MagickDecoded {
+function largestIcon(bytes: Uint8Array, settings: MagickReadSettings, target: ColorProfile | null): MagickDecoded {
   const collection = MagickImageCollection.create()
   try {
     collection.read(bytes, settings)
     const best = [...collection].sort((a, b) => b.width * b.height - a.width * a.height)[0]!
-    return { frames: [{ data: rgbaOf(best), width: best.width, height: best.height, delay: 0 }], loop: 0, format: String(best.format), density: null }
+    return { frames: [{ data: rgbaOf(best, target), width: best.width, height: best.height, delay: 0 }], loop: 0, format: String(best.format), density: null }
   } finally {
     collection.dispose()
   }

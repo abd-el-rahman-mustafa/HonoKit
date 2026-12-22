@@ -4,8 +4,10 @@ import sharp, { type OverlayOptions, type Sharp } from 'sharp'
 import exifr from 'exifr'
 import { format, type FormatId } from '@shared/imageFormats'
 import { AI_MODELS, detectFaces, detectPlates, hideRegions, removeBackground, upscale } from './ai'
-import { resizedSize, type Animate, type DetectedRegion, type Detect, type Crop, type ImageFileInfo, type ImageJob, type ImageMetadata, type ImageMethod, type Layer, type Marks, type Resize, type Rotate } from '@shared/imageOps'
+import { keepsFrames, resizedSize, sameFormat, type Animate, type DetectedRegion, type Detect, type Crop, type ImageFileInfo, type ImageJob, type ImageMetadata, type ImageMethod, type Layer, type Marks, type Resize, type Rotate } from '@shared/imageOps'
 import { PdfError } from '../errors'
+import { hasDetails, pngWithDensity, withoutDetails } from './details'
+import { sniff } from './sniff'
 import { encode, openPicture, type EncodeOptions, type Encoded, type Picture } from './picture'
 
 /**
@@ -142,13 +144,6 @@ async function marksStep(r: Raw, marks: Marks, stamps: Buffer[]): Promise<Raw> {
   return rawOf(fromRaw(out).composite(overlays))
 }
 
-/** The format a picture is written in for "same format": its own when that can be written. */
-export function sameFormat(picture: Pick<Picture, 'format' | 'hasAlpha'>): FormatId {
-  const own = format(picture.format)
-  if (own.write && own.id !== 'pdf') return own.id
-  return picture.hasAlpha ? 'png' : 'jpg'
-}
-
 const LOSSY: ReadonlySet<FormatId> = new Set<FormatId>(['jpg', 'webp', 'avif', 'jxl', 'jp2'])
 
 export interface JobOutput extends Encoded {
@@ -230,9 +225,13 @@ export async function runImageJob(path: string, job: ImageJob, progress?: (fract
   const spec = format(target)
   const sourceExt = extname(path).slice(1).toLowerCase()
   const ext = job.output.ext && spec.ext.includes(job.output.ext) ? job.output.ext : job.output.format === 'same' && spec.ext.includes(sourceExt) ? sourceExt : spec.ext[0]!
-  // The AI steps work on one picture: an animation gives its first frame.
-  const animated = !job.ai && picture.frames > 1 && spec.animation === true && job.output.keepAnimation !== false && picture.format !== 'pdf' && picture.format !== 'tiff'
+  const animated = keepsFrames(picture, job)
   const geometry = !!(job.crop || job.rotate || job.resize || job.marks || job.ai)
+
+  if (job.output.detailsOnly && !geometry && target === picture.format) {
+    const data = withoutDetails(target, await readFile(path))
+    if (data) return { data, width: picture.width, height: picture.height, frames: picture.frames, format: target, ext }
+  }
 
   const options: EncodeOptions = {
     format: target,
@@ -246,7 +245,8 @@ export async function runImageJob(path: string, job: ImageJob, progress?: (fract
     colours: job.output.colours,
     effort: job.output.effort,
     iconSizes: job.output.iconSizes,
-    tiffCompression: job.output.tiffCompression
+    tiffCompression: job.output.tiffCompression,
+    density: picture.density
   }
 
   // The pipeline to write: the picture itself, or its frames after the steps.
@@ -315,6 +315,20 @@ export async function runImageJob(path: string, job: ImageJob, progress?: (fract
   return { ...plain, format: target, ext, method, missedTarget: job.output.targetBytes ? plain.data.length > job.output.targetBytes : undefined }
 }
 
+/**
+ * The original to give instead of a result that did not get smaller (`neverLarger`): the file as it is,
+ * or without its details when they are not to be kept. Null when the result must be used: the file is
+ * really of another format (a HEIC named .jpg), or holds details that cannot be taken out of it.
+ */
+export async function originalFor(path: string, target: FormatId, keepMetadata: boolean): Promise<{ data: Buffer; cleaned: boolean } | null> {
+  const bytes = await readFile(path)
+  if (sniff(bytes.subarray(0, 4096), basename(path)) !== target) return null
+  if (keepMetadata) return { data: bytes, cleaned: false }
+  const data = withoutDetails(target, bytes)
+  if (data) return { data, cleaned: !data.equals(bytes) }
+  return (await hasDetails(bytes)) ? null : { data: bytes, cleaned: false }
+}
+
 /** The picture's frames as RGBA (just the first unless `all`). */
 async function framesOf(picture: Picture, all: boolean): Promise<Raw[]> {
   const { data, info } = await picture.pipeline(all).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
@@ -372,13 +386,14 @@ export async function animatePictures(paths: string[], options: Animate): Promis
 }
 
 /** Every frame of an animation as its own picture (Extract frames). */
-export async function animationFrames(path: string): Promise<{ frames: Raw[]; delays: number[] }> {
+export async function animationFrames(path: string): Promise<{ frames: Raw[]; delays: number[]; density: number | null }> {
   const picture = await openPicture(path)
-  return { frames: await framesOf(picture, picture.frames > 1), delays: picture.delays }
+  return { frames: await framesOf(picture, picture.frames > 1), delays: picture.delays, density: picture.density }
 }
 
-export async function frameToPng(frame: Raw): Promise<Buffer> {
-  return fromRaw(frame).png({ compressionLevel: 9 }).toBuffer()
+export async function frameToPng(frame: Raw, density: number | null = null): Promise<Buffer> {
+  const png = await fromRaw(frame).png({ compressionLevel: 9 }).toBuffer()
+  return density ? pngWithDensity(png, density) : png
 }
 
 /** EXIF, GPS, IPTC, XMP and the colour profile, as text, grouped. */
