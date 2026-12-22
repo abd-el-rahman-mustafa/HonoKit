@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pdfWords } from '@engine/compare'
 import { embedFace } from '@engine/fonts'
 import { free, openPdf, saveBytes, type mupdf } from '@engine/mupdf'
+import { visualToLogical } from '@engine/ocr/order'
 import { findToRedact, type RedactPattern } from '@engine/redact'
 import { drawLine, FontSet, pageFrame, placeOverlay } from '@engine/stamp'
 import { extractLines, extractText, searchLines, selectText, westernDigits } from '@engine/text'
@@ -254,11 +255,12 @@ describe('numbers in a recognised scan', () => {
     }
   }
 
-  it('are read as the scan shows them, from layers that hold them backwards too', async () => {
-    // The font engine turns the number round, as layers up to 0.24.0 have it.
+  it('are read as the scan shows them, from older layers too', async () => {
+    // Up to 0.24.0 the reading gave the number backwards and the font engine turned it round again:
+    // it stands where the scan shows it. Off the page's middle, where up and down differ.
     for (const tag of [true, false]) {
       const old = await layered(tag, async (overlay, page) => {
-        page.drawText('٢٠٤٧', { x: 100, y: 100, size: 16, font: await embedFace(overlay, 'arabic') })
+        page.drawText('٧٤٠٢', { x: 100, y: 40, size: 16, font: await embedFace(overlay, 'arabic') })
       })
       expect(textOf(old)).toContain('٢٠٤٧')
       expectFound(old, '٢٠٤٧')
@@ -269,6 +271,20 @@ describe('numbers in a recognised scan', () => {
     }
     const right = await layered(true, async (overlay, page) => void place(page, await embedFace(overlay, 'arabic'), '٢٠٤٧', 100, 100, 16))
     expect(textOf(right)).toContain('٢٠٤٧')
+  })
+
+  it('come out of the reading in order', () => {
+    // As seen from left to right, and as read.
+    const seen: Array<[string, string]> = [
+      ['٢٠٤٧ فتاه', 'هاتف ٢٠٤٧'],
+      ['مهرد ١٨٬٤٠٠ غلبملا', 'المبلغ ١٨٬٤٠٠ درهم'],
+      ['٢٢/١٢/٢٠٢٦ خيراتلا', 'التاريخ ٢٢/١٢/٢٠٢٦'],
+      ['٤٥٦٧ ١٢٣ ٠٥٠ فتاه', 'هاتف ٠٥٠ ١٢٣ ٤٥٦٧'],
+      ['1250 ددع', 'عدد 1250'],
+      ['(3/12000)دقع', 'عقد)3/12000('],
+      ['Invoice 12/2026', 'Invoice 12/2026']
+    ]
+    for (const [visual, read] of seen) expect(visualToLogical(visual)).toBe(read)
   })
 
   it('and from a layer written now', async () => {

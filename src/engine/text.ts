@@ -1,7 +1,6 @@
 import { free, type PdfDoc } from './mupdf'
 import type { mupdf as MupdfNs } from './mupdf'
 import { numberOrders } from './numbers'
-import { turnedNumbers } from './ocr/layer'
 
 /**
  * Reading text out of a page, and searching it.
@@ -61,62 +60,42 @@ export function extractLines(doc: PdfDoc, pageIndex: number): TextLine[] {
   const page = doc.loadPage(pageIndex)
   const stext = page.toStructuredText('preserve-whitespace')
   try {
-    return linesOf(stext, turnedNumbers(doc, pageIndex, page))
+    return linesOf(stext)
   } finally {
     free(stext, page)
   }
 }
 
-/**
- * The lines of a page's structured text, their ligatures and numbers in reading order. `turned`:
- * numbers an old recognition layer holds backwards (ocr/layer.ts); each digit is taken to stand
- * where the scan shows it.
- */
-function linesOf(stext: MupdfNs.StructuredText, turned: Array<Array<[number, number]>>): TextLine[] {
+/** The lines of a page's structured text, their ligatures and numbers in reading order. */
+function linesOf(stext: MupdfNs.StructuredText): TextLine[] {
   const lines: TextLine[] = []
   let current: Glyph[] = []
   let lineBox: [number, number, number, number] = [0, 0, 0, 0]
   let along: [number, number] = [1, 0]
-  let backwards = new Map<number, Glyph[]>()
   stext.walk({
     beginLine(bbox: MupdfNs.Rect, _wmode: number, dir: MupdfNs.Point) {
       current = []
       lineBox = [bbox[0], bbox[1], bbox[2], bbox[3]]
       along = [dir[0], dir[1]]
-      backwards = new Map()
     },
-    onChar(c: string, origin: MupdfNs.Point, _font: MupdfNs.Font, _size: number, quad: MupdfNs.Quad) {
+    onChar(c: string, _origin: MupdfNs.Point, _font: MupdfNs.Font, _size: number, quad: MupdfNs.Quad) {
       const xs = [quad[0], quad[2], quad[4], quad[6]]
       const ys = [quad[1], quad[3], quad[5], quad[7]]
       const x0 = Math.min(...xs)
       const x1 = Math.max(...xs)
       const glyph: Glyph = { c, width: x1 - x0, box: [x0, Math.min(...ys), x1, Math.max(...ys)] }
       current.push(glyph)
-      const number = turned.findIndex((at) => at.some(([x, y]) => Math.abs(x - origin[0]) < 0.05 && Math.abs(y - origin[1]) < 0.05))
-      if (number >= 0) backwards.set(number, [...(backwards.get(number) ?? []), glyph])
     },
     endLine() {
       // Some fonts build dotted letters from a separate dot glyph with no Unicode value (Noto Naskh
       // does); readers report it as U+FFFD or U+200B at zero width. It is not text.
       current = current.filter((g) => !(g.width < 0.01 && (g.c === '\uFFFD' || g.c === '\u200B')))
       repairLigatureOrder(current)
-      for (const number of backwards.values()) mirror(number, along)
       const { glyphs, ltr, rtl } = numberOrders(current, along)
       lines.push({ glyphs, text: glyphs.map((g) => g.c).join(''), box: lineBox, ...(ltr || rtl ? { others: { ...(ltr ? { ltr } : {}), ...(rtl ? { rtl } : {}) } } : {}) })
     }
   })
   return lines
-}
-
-/** Puts each glyph of a number where its counterpart from the other end stands. */
-function mirror(number: Glyph[], [dx, dy]: [number, number]): void {
-  const middle = ({ box }: Glyph): number => ((box[0] + box[2]) / 2) * dx + ((box[1] + box[3]) / 2) * dy
-  const half = ({ box }: Glyph): number => (Math.abs((box[2] - box[0]) * dx) + Math.abs((box[3] - box[1]) * dy)) / 2
-  const ends = Math.min(...number.map((g) => middle(g) - half(g))) + Math.max(...number.map((g) => middle(g) + half(g)))
-  for (const g of number) {
-    const move = ends - 2 * middle(g)
-    g.box = [g.box[0] + move * dx, g.box[1] + move * dy, g.box[2] + move * dx, g.box[3] + move * dy]
-  }
 }
 
 export function extractText(doc: PdfDoc, pageIndex: number): string {
