@@ -61,6 +61,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { stand
 // A smoke run gets its own settings and recent files, never the person's. And it keeps painting
 // when another window covers it: Windows stops repainting "occluded" windows, which froze the
 // screenshots and the visibility checks of a run started behind the owner's own window.
+// Its window stays out of the way too: off the screen, see-through, no taskbar button, never taking the
+// keyboard. POWERPDF_SMOKE_SHOW=1 shows it, and so does driving it by hand (POWERPDF_SMOKE_MANUAL).
+const smokeHidden = !!smokeFolder && !process.env.POWERPDF_SMOKE_SHOW && !process.env.POWERPDF_SMOKE_MANUAL
 if (smokeFolder) {
   app.setPath('userData', join(smokeFolder, 'userdata'))
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
@@ -120,6 +123,7 @@ function openFiles(requests: OpenRequest[]): void {
  * attention") instead; being topmost for a moment is the usual way round it (decisions §49).
  */
 function bringForward(win: BrowserWindow): void {
+  if (smokeHidden) return
   if (win.isMinimized()) win.restore()
   if (!win.isVisible()) return // still starting: ready-to-show will show it
   win.setAlwaysOnTop(true)
@@ -790,6 +794,7 @@ function createWindow(): void {
     minWidth: 760,
     minHeight: 520,
     show: false,
+    ...(smokeHidden ? { x: -20000, y: -20000, opacity: 0, skipTaskbar: true } : {}),
     title: BRAND.name,
     backgroundColor: '#f6f7f9',
     icon: app.isPackaged ? undefined : join(app.getAppPath(), 'build', 'icon.png'),
@@ -805,7 +810,7 @@ function createWindow(): void {
     }
   })
 
-  window.once('ready-to-show', () => window?.show())
+  window.once('ready-to-show', () => (smokeHidden ? window?.showInactive() : window?.show()))
   window.webContents.on('did-finish-load', () => {
     const first = !rendererReady
     rendererReady = true
