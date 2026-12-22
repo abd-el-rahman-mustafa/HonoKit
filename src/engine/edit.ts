@@ -12,7 +12,7 @@ import { explicitLeading, repairLeading } from './contentfix'
 import { safeRedact } from './saferedact'
 import { covers, NATIVE_PREFIX, nativeFont, nativeTJ, nativeWidth, type NativeFont } from './nativefont'
 import { embeddedFont, installedFamily, isStandardFamily } from './docfonts'
-import { unreadable } from './text'
+import { UNMAPPED, unreadable } from './text'
 import { hardLines } from './rows'
 import { carryStyles, isMarker, mark, paletteOf, plainText, segments, spansOf, unmark, type RunStyle, type StyledSpan } from './richtext'
 
@@ -977,8 +977,18 @@ export interface FormatAllChange {
  * Formats all the text of some pages at once (docs/decisions.md §48): the same retyping the
  * text box does for one paragraph, for every paragraph — same words, same place and column,
  * a new typeface, size or colour. Each page is cleared and redrawn in one pass.
+ *
+ * A paragraph with letters the file does not map is left exactly as it is: they could only be
+ * removed, not written again. One such word is enough — an edit of the paragraph leaves the lines
+ * the person did not change alone, this would not. `skipped` says how many paragraphs that was.
  */
-export async function formatAllText(bytes: Uint8Array, pages: number[] | undefined, change: FormatAllChange, password?: string): Promise<{ bytes: Uint8Array; paragraphs: number; dropped: number; mixed: number }> {
+export async function formatAllText(
+  bytes: Uint8Array,
+  pages: number[] | undefined,
+  change: FormatAllChange,
+  password?: string,
+  run: { progress?: (fraction: number) => void; signal?: AbortSignal } = {}
+): Promise<{ bytes: Uint8Array; paragraphs: number; dropped: number; mixed: number; skipped: number }> {
   if (!change.kind && !change.family && !change.size && !change.scale && !change.colour) throw new PdfError('bad-arguments', 'Choose what to change first.')
   const doc = openPdf(bytes, password)
   try {
@@ -988,8 +998,18 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
     let total = 0
     let dropped = 0
     let mixed = 0
-    for (const pageIndex of targets) {
-      const paras = paragraphs(styledLines(doc, pageIndex)).filter((p) => p.text.trim())
+    let skipped = 0
+    // Lets Stop arrive, then ends the work if it did: the document stays as it was.
+    const pause = async (): Promise<void> => {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      if (run.signal?.aborted) throw new PdfError('cancelled', 'Cancelled.')
+    }
+    for (const [n, pageIndex] of targets.entries()) {
+      await pause()
+      run.progress?.(n / targets.length)
+      const all = paragraphs(styledLines(doc, pageIndex)).filter((p) => p.text.trim())
+      const paras = readableOnly(all)
+      skipped += all.length - paras.length
       if (paras.length === 0) continue
       // Each paragraph keeps its own font unless a typeface was chosen (§56); found before removal prunes them.
       const keep = !change.kind && !change.family
@@ -1006,6 +1026,8 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
       const overlay = await PDFDocument.create()
       const sheet = overlay.addPage([frame.width, frame.height])
       for (const [k, p] of paras.entries()) {
+        await pause()
+        run.progress?.((n + k / paras.length) / targets.length)
         const size = change.size ?? Math.round(p.style.size * (change.scale ?? 1) * 2) / 2
         const style: TextStyle = {
           size,
@@ -1025,11 +1047,23 @@ export async function formatAllText(bytes: Uint8Array, pages: number[] | undefin
       }
       placeOverlay(doc, new Uint8Array(await overlay.save()), [frame])
     }
-    if (total === 0) throw new PdfError('bad-arguments', 'There is no text on these pages to change.')
-    return { bytes: saveBytes(doc), paragraphs: total, dropped, mixed }
+    if (total === 0 && skipped === 0) throw new PdfError('bad-arguments', 'There is no text on these pages to change.')
+    return { bytes: total ? saveBytes(doc) : bytes, paragraphs: total, dropped, mixed, skipped }
   } finally {
     free(doc)
   }
+}
+
+/**
+ * The paragraphs that can be taken out and written again: those whose letters can all be read, and not
+ * set so tightly against unreadable ones that taking them out would take letters of those too.
+ */
+function readableOnly(all: Paragraph[]): Paragraph[] {
+  const broken = (p: Paragraph): boolean => p.text.includes(UNMAPPED) || p.lines.some((l) => l.text.includes(UNMAPPED))
+  const lost = all.filter(broken).flatMap((p) => p.lines.map((l) => l.box))
+  if (lost.length === 0) return all
+  const meets = (a: Box, b: Box): boolean => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+  return all.filter((p) => !broken(p) && !p.lines.some((l) => lost.some((b) => meets(core(l), b))))
 }
 
 /** The family most of a paragraph's letters are set in, as the PDF names it. */

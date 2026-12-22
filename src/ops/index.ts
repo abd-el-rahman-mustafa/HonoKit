@@ -271,7 +271,11 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
       return { bytes: r.bytes, note: { key: 'note.replaced', values } }
     }
     case 'formatText': {
-      const r = await formatAllText(bytes, op.pages, { ...(op.kind ? { kind: op.kind } : {}), ...(op.family ? { family: op.family } : {}), ...(op.size ? { size: op.size } : {}), ...(op.scale ? { scale: op.scale } : {}), ...(op.colour ? { colour: rgbOf(op.colour) } : {}) }, password)
+      const r = await formatAllText(bytes, op.pages, { ...(op.kind ? { kind: op.kind } : {}), ...(op.family ? { family: op.family } : {}), ...(op.size ? { size: op.size } : {}), ...(op.scale ? { scale: op.scale } : {}), ...(op.colour ? { colour: rgbOf(op.colour) } : {}) }, password, { progress: (f) => progress?.(f, op.op), ...(signal ? { signal } : {}) })
+      const values = { count: r.paragraphs, skipped: r.skipped, dropped: r.dropped }
+      if (!r.paragraphs) throw withKey(new PdfError('unsupported', 'Nothing was changed: the letters of this text cannot be read from the file. Recognize text (OCR) first.'), 'error.formatUnreadable')
+      // Text left as it was is always said, with the characters left out when there were any.
+      if (r.skipped) return { bytes: r.bytes, note: { key: r.dropped ? 'note.formattedSomeDropped' : 'note.formattedSome', values } }
       return { bytes: r.bytes, note: r.dropped > 0 ? { key: 'note.droppedCharacters', values: { count: r.dropped } } : { key: 'note.formatted', values: { count: r.paragraphs } } }
     }
     case 'fillForm':

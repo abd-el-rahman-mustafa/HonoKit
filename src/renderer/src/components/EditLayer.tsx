@@ -2,7 +2,9 @@ import clsx from 'clsx'
 import { BookPlus, Check, Copy, EyeOff, ImageUp, Move, SquarePen, Trash2, Type, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ParagraphInfo, PictureInfo, TextSpan } from '@shared/ipc'
-import { apply, isMarkupTool, patchTextEdit, toast, updateView, useT, type DocView, type TextStyle } from '../store'
+import type { OpInput } from '@shared/ops'
+import { TextBoxTyping } from '@shared/typing'
+import { apply, goToPage, isMarkupTool, patchTextEdit, toast, typing, updateView, useStore, useT, type DocView, type HeldText, type TextStyle, type TextTarget } from '../store'
 import { area, closeBoxes, follow, keepOnPage, snap, type Box, type Guide } from './editGeometry'
 import { openMenu } from './ContextMenu'
 import { activeEditor, fillEditor, mapText, readEditor, selectionStyle, setActiveEditor, styleSelection } from './richEdit'
@@ -17,9 +19,10 @@ type BoxStyle = TextStyle
 
 /**
  * What is being edited: an existing paragraph, or a new text box — at a point (it grows as
- * you type) or drawn by dragging (fixed width, the text wraps), as in Acrobat.
+ * you type) or drawn by dragging (fixed width, the text wraps), as in Acrobat. `held`: typing
+ * the document refused after its box was gone, put back as it was.
  */
-type Target = { mode: 'edit'; para: ParagraphInfo } | { mode: 'new'; x: number; y: number; width?: number }
+type Target = TextTarget & { held?: HeldText }
 
 const FAMILY: Record<Kind, string> = {
   serif: "'Times New Roman', Times, 'Plex Arabic', serif",
@@ -66,7 +69,8 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
   // Paragraphs and pictures are read only for pages in view, and again after every change.
   useEffect(() => {
     setParas(null)
-    setTarget(null)
+    // A box holding typing commits it itself, and closes only once the document has taken it.
+    if (!typing.has(info.id)) setTarget(null)
     setSelectedPic(null)
     if (!visible || editTool !== 'text') return
     let cancelled = false
@@ -85,18 +89,30 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
     }
   }, [visible, editTool, info.id, info.revision, page])
 
+  // Typing the document refused after its box was gone (another tab, another view): the box again.
+  const held = view.heldText
+  useEffect(() => {
+    if (held?.page !== page) return
+    setTarget({ ...held.target, held })
+    updateView(info.id, { heldText: null })
+  }, [held, page, info.id])
+
   const point = (e: React.MouseEvent): { x: number; y: number } => {
     const r = layer.current!.getBoundingClientRect()
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale }
   }
   const px = (b: Box): React.CSSProperties => ({ left: b[0] * scale, top: b[1] * scale, width: (b[2] - b[0]) * scale, height: (b[3] - b[1]) * scale })
   const close = useCallback(() => setTarget(null), [])
+  // One box at a time: a box whose typing is not in the document yet, on any page, keeps its place.
+  const openBox = useCallback((next: Target) => {
+    if (!typing.has(info.id)) setTarget(next)
+  }, [info.id])
   // Text whose letters the file does not map (it would show as "����") is not opened: retyping it
   // could only lose it (decisions §58). Recognize text (OCR) gives it letters.
   const startEdit = useCallback((para: ParagraphInfo) => {
     if (para.unreadable) toast('info', t('edit.unreadable'))
-    else setTarget({ mode: 'edit', para })
-  }, [t])
+    else openBox({ mode: 'edit', para })
+  }, [t, openBox])
   const [moving, setMoving] = useState<{ para: ParagraphInfo; dx: number; dy: number } | null>(null)
   const [guides, setGuides] = useState<Guide[]>([])
   const pageSize = info.pages[page]!
@@ -191,7 +207,7 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
         if (e.target !== e.currentTarget || markupTool) return
         const p = point(e)
         openMenu(e, [
-          ...(editTool === 'text' ? [{ label: t('addTextHere'), icon: <Type size={14} />, onClick: () => setTarget({ mode: 'new', x: p.x, y: p.y }) }, 'separator' as const] : []),
+          ...(editTool === 'text' ? [{ label: t('addTextHere'), icon: <Type size={14} />, onClick: () => openBox({ mode: 'new', x: p.x, y: p.y }) }, 'separator' as const] : []),
           ...pageEntries(view, [page])
         ])
       }}
@@ -224,8 +240,8 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
         }
         // Text tool: a click starts text that grows as you type; a drag draws a box that wraps.
         const size = view.addStyle.size
-        if (drawn) setTarget({ mode: 'new', x: box[0], y: box[1] + size, width: box[2] - box[0] })
-        else setTarget({ mode: 'new', x: drag.x0, y: drag.y0 })
+        if (drawn) openBox({ mode: 'new', x: box[0], y: box[1] + size, width: box[2] - box[0] })
+        else openBox({ mode: 'new', x: drag.x0, y: drag.y0 })
       }}
     >
       {/* Pictures first, so text over a picture is still clicked as text. */}
@@ -254,7 +270,7 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
 
       {editTool === 'text' &&
         paras?.map((para, i) =>
-          target?.mode === 'edit' && target.para === para ? null : (
+          target?.mode === 'edit' && closeBoxes(target.para.box, para.box) ? null : (
             <button
               key={i}
               type="button"
@@ -305,7 +321,7 @@ export function EditLayer({ view, page, scale }: { view: DocView; page: number; 
         />
       )}
 
-      {target && <TextBoxEditor key={target.mode === 'edit' ? `e-${target.para.box.join(',')}` : `n-${target.x},${target.y}`} view={view} page={page} scale={scale} target={target} onClose={close} />}
+      {target && <TextBoxEditor key={target.mode === 'edit' ? `e-${target.para.box.join(',')}` : `n-${target.x},${target.y}`} view={view} page={page} scale={scale} target={target} visible={visible} onClose={close} />}
 
       {drag && (Math.abs(drag.x1 - drag.x0) > 3 / scale || Math.abs(drag.y1 - drag.y0) > 3 / scale) && (
         <div
@@ -381,7 +397,7 @@ function ownTypeface(docId: string, page: number, para: ParagraphInfo | null): P
   return pending
 }
 
-function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; page: number; scale: number; target: Target; onClose: () => void }) {
+function TextBoxEditor({ view, page, scale, target, visible, onClose }: { view: DocView; page: number; scale: number; target: Target; visible: boolean; onClose: () => void }) {
   const t = useT()
   const box = useRef<HTMLDivElement>(null)
   // The editing surface (§65): words can be in their own style; read back on every change.
@@ -391,7 +407,8 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   const initialStyle: BoxStyle = para
     ? { size: round(para.size), colour: para.colour, bold: para.bold, italic: para.italic, kind: para.kind, align: para.align }
     : { size: defaults.size, colour: defaults.colour, bold: defaults.bold, italic: false, kind: 'sans', align: 'start' }
-  const [text, setText] = useState(para?.text ?? '')
+  const held = target.held
+  const [text, setText] = useState(held?.text ?? para?.text ?? '')
   // Typing shows in the paragraph's own typeface when it can be had (§66).
   const [ownFamily, setOwnFamily] = useState<string | null>(null)
   useEffect(() => {
@@ -404,13 +421,16 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   // Style and direction live in the document's state, so the Edit panel's FORMAT TEXT
   // section shows and changes the same values as this box's own bar (Acrobat's panel).
   const shared = view.textEdit
-  const style: BoxStyle = shared?.style ?? initialStyle
+  const style: BoxStyle = shared?.style ?? held?.style ?? initialStyle
   const setStyle = (next: BoxStyle): void => patchTextEdit(view.info.id, { style: next })
-  const [offset, setOffset] = useState({ dx: 0, dy: 0 })
+  const [offset, setOffset] = useState(held?.offset ?? { dx: 0, dy: 0 })
   /** Writing direction chosen by hand (Foxit's per-box setting); null = automatic. */
-  const chosenDirection = shared?.direction ?? null
+  const chosenDirection = (shared ? shared.direction : held?.direction) ?? null
   const drawnWidth = target.mode === 'new' ? target.width : undefined
-  const done = useRef(false)
+  /** The box's typing, committed once by whatever comes first (§82); refused, it stays here. */
+  const [session] = useState(() => new TextBoxTyping(typing, view.info.id))
+  /** The change is being applied: the box waits, still showing its words. */
+  const [applying, setApplying] = useState(false)
   // The same rule as the engine: the first strong letter decides, unless chosen by hand.
   const autoRtl = para ? para.rtl : firstStrongIsRtl(text)
   const rtl = chosenDirection ? chosenDirection === 'rtl' : autoRtl
@@ -424,8 +444,8 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
           ? [target.x - 200, target.y - style.size, target.x, target.y]
           : [target.x, target.y - style.size, target.x + 200, target.y]
       : [0, 0, 0, 0]
-  const [width, setWidth] = useState(drawnWidth ?? origin[2] - origin[0])
-  const widthChanged = useRef(drawnWidth !== undefined)
+  const [width, setWidth] = useState(held?.width ?? drawnWidth ?? origin[2] - origin[0])
+  const widthChanged = useRef(drawnWidth !== undefined || held?.width !== undefined)
   // Light text (white on a coloured band) is edited on a dark box, or it would be invisible.
   const light = luminance(style.colour) > 0.6
   const pitch = para ? para.pitch * (style.size / para.size) : style.size * 1.25
@@ -436,7 +456,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
-    fillEditor(el, para?.text ?? '', initialSpans.current, { size: initialStyle.size })
+    fillEditor(el, held?.text ?? para?.text ?? '', held?.spans ?? initialSpans.current, { size: held?.style.size ?? initialStyle.size })
     el.focus()
     const sel = window.getSelection()
     const range = document.createRange()
@@ -446,6 +466,13 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
     sel?.addRange(range)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const readNow = (): { text: string; spans: TextSpan[] } => (area.current ? readEditor(area.current, { size: style.size }) : { text, spans: [] })
+  /** The box's content as last read: what is typed counts as unsaved at once. */
+  const contents = useRef<{ text: string; spans: TextSpan[] }>({ text: held?.text ?? para?.text ?? '', spans: held?.spans ?? initialSpans.current })
+  const changed = (): void => {
+    contents.current = readNow()
+    setText(contents.current.text)
+    latest.current.track()
+  }
   // Spelling (§67): checked when the box opens and after typing pauses.
   const spellTimer = useRef(0)
   const checkSpelling = (delay: number): void => {
@@ -493,6 +520,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   }
   // The selection: kept (a field of the format bar takes the focus), and its look shown on the bar.
   const savedRange = useRef<Range | null>(null)
+  const lastCaret = useRef<Range | null>(null)
   useEffect(() => {
     const onChange = (): void => {
       const el = area.current
@@ -501,6 +529,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
       const range = sel.getRangeAt(0)
       if (!el.contains(range.commonAncestorContainer)) return
       savedRange.current = range.collapsed ? null : range.cloneRange()
+      lastCaret.current = range.cloneRange()
       patchTextEdit(view.info.id, { selection: range.collapsed ? null : selectionStyle(el, { size: style.size }) })
     }
     document.addEventListener('selectionchange', onChange)
@@ -518,7 +547,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
         sel?.removeAllRanges()
         sel?.addRange(range)
         styleSelection(el, patch, selectionStyle(el, { size: style.size }), { size: style.size })
-        setText(readNow().text)
+        changed()
         patchTextEdit(view.info.id, { selection: selectionStyle(el, { size: style.size }) })
       }
     })
@@ -526,7 +555,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   })
 
   useEffect(() => {
-    updateView(view.info.id, { textEdit: { style: initialStyle, direction: null, rtl, wraps: wrapsNow, mixed: !!para?.mixed, ...(para?.font ? { font: { name: para.font, status: para.fontStatus, kind: para.kind } } : {}) } })
+    updateView(view.info.id, { textEdit: { style: held?.style ?? initialStyle, direction: held?.direction ?? null, ...(held?.lineHeight ? { lineHeight: held.lineHeight } : {}), rtl, wraps: wrapsNow, mixed: !!para?.mixed, ...(para?.font ? { font: { name: para.font, status: para.fontStatus, kind: para.kind } } : {}) } })
     return () => updateView(view.info.id, { textEdit: null })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -534,22 +563,20 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   }, [rtl, wrapsNow, shared, view.info.id])
 
   const changedStyle = (Object.keys(style) as Array<keyof BoxStyle>).filter((k) => style[k] !== initialStyle[k] && style[k] !== undefined)
-  const lineHeight = shared?.lineHeight
+  const lineHeight = shared ? shared.lineHeight : held?.lineHeight
 
-  const commit = useCallback(async () => {
-    if (done.current) return
-    done.current = true
-    // What the box holds: its text, and its words in other styles (§65).
-    const { text, spans } = readNow()
-    onClose()
-    const direction = chosenDirection && chosenDirection !== (para ? (para.rtl ? 'rtl' : 'ltr') : null) ? { direction: chosenDirection } : {}
+  /**
+   * What applying the box means now: the change and its label, or null when it holds nothing new.
+   * Text, and words in other styles (§65), as last read from the box.
+   */
+  const change = ({ text, spans }: { text: string; spans: TextSpan[] }): { op: OpInput; label: string } | null => {
     if (para) {
+      const direction = chosenDirection && chosenDirection !== (para.rtl ? 'rtl' : 'ltr') ? { direction: chosenDirection } : {}
       const sameSpans = JSON.stringify(spans) === JSON.stringify(initialSpans.current)
       const nothing = text === para.text && sameSpans && changedStyle.length === 0 && offset.dx === 0 && offset.dy === 0 && !widthChanged.current && !('direction' in direction) && !lineHeight
-      if (nothing) return
-      await apply(
-        view.info.id,
-        {
+      if (nothing) return null
+      return {
+        op: {
           op: 'replaceText',
           page,
           box: para.lines[0]!,
@@ -561,41 +588,122 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
           ...(lineHeight ? { lineHeight } : {}),
           ...(text.trim() ? { spans } : {})
         },
-        t('editText')
-      )
-    } else if (target.mode === 'new' && text.trim()) {
-      const wrapped = widthChanged.current
-      // The engine takes the start edge: the left for LTR, the right for RTL.
-      const x = (wrapped ? (rtl ? origin[0] + width : origin[0]) : target.x) + offset.dx
-      const baseline = target.y + offset.dy
-      await apply(
-        view.info.id,
-        {
-          op: 'addText',
-          page,
-          x,
-          y: baseline,
-          text,
-          size: style.size,
-          colour: style.colour,
-          bold: style.bold,
-          italic: style.italic,
-          kind: style.kind,
-          ...(style.family ? { family: style.family } : {}),
-          ...(style.underline ? { underline: true } : {}),
-          ...(lineHeight ? { lineHeight } : {}),
-          ...(wrapped ? { width, align: style.align } : {}),
-          ...(chosenDirection ? { direction: chosenDirection } : {}),
-          ...(spans.length ? { spans } : {})
-        },
-        t('addText')
-      )
-      updateView(view.info.id, { addStyle: { size: style.size, colour: style.colour, bold: style.bold } })
+        label: t('editText')
+      }
     }
-  }, [para, changedStyle, lineHeight, offset, width, style, page, target, rtl, origin, chosenDirection, view.info.id, onClose, t]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (target.mode !== 'new' || !text.trim()) return null
+    const wrapped = widthChanged.current
+    // The engine takes the start edge: the left for LTR, the right for RTL.
+    const x = (wrapped ? (rtl ? origin[0] + width : origin[0]) : target.x) + offset.dx
+    return {
+      op: {
+        op: 'addText',
+        page,
+        x,
+        y: target.y + offset.dy,
+        text,
+        size: style.size,
+        colour: style.colour,
+        bold: style.bold,
+        italic: style.italic,
+        kind: style.kind,
+        ...(style.family ? { family: style.family } : {}),
+        ...(style.underline ? { underline: true } : {}),
+        ...(lineHeight ? { lineHeight } : {}),
+        ...(wrapped ? { width, align: style.align } : {}),
+        ...(chosenDirection ? { direction: chosenDirection } : {}),
+        ...(spans.length ? { spans } : {})
+      },
+      label: t('addText')
+    }
+  }
+
+  /** The box is on the page (false once its page's layer is gone: another tab, another view). */
+  const onPage = useRef(true)
+  /** After a refusal: the box has the keys again, and comes back into view unless it was scrolled away. */
+  const comeBack = useRef<'show' | 'keys' | null>(null)
+  const docId = view.info.id
+
+  /**
+   * Applies the box (or, with `other`, deletes its paragraph). It closes once the document has
+   * taken the change. Refused — the reason is shown as it is for any change — it stays open with
+   * its words; if its page's layer went away meanwhile, the page opens it again.
+   */
+  const commit = (scrolledAway = false, other?: { op: OpInput; label: string }): Promise<boolean> => {
+    // Already being applied, or closed: the same answer for everyone who asks.
+    if (session.busy || session.done) return session.commit(null, retry, { accepted: () => {}, refused: () => {} })
+    const now = readNow()
+    const wanted = other ?? change(now)
+    const keep: HeldText = { page, target: para ? { mode: 'edit', para } : target, text: now.text, spans: now.spans, style, direction: chosenDirection, offset, ...(lineHeight ? { lineHeight } : {}), ...(widthChanged.current ? { width } : {}) }
+    const add = target.mode === 'new' && wanted
+    const hadKeys = document.activeElement === area.current
+    const run = (): Promise<boolean> =>
+      session.commit(wanted && (() => apply(docId, wanted.op, wanted.label)), () => (onPage.current ? latest.current.commit() : run()), {
+        accepted: () => {
+          if (add) updateView(docId, { addStyle: { size: style.size, colour: style.colour, bold: style.bold } })
+          if (onPage.current) onClose()
+          else updateView(docId, { heldText: null })
+        },
+        refused: () => {
+          if (onPage.current) {
+            comeBack.current = !scrolledAway ? 'show' : hadKeys ? 'keys' : null
+            setApplying(false)
+            return
+          }
+          if (!useStore.getState().docs[docId]) return session.drop()
+          updateView(docId, { heldText: keep, mode: 'edit', editTool: 'text', reading: false })
+          goToPage(docId, page)
+        }
+      })
+    const result = run()
+    if (session.busy) setApplying(true)
+    return result
+  }
+  const retry = (): Promise<boolean> => latest.current.commit()
+  /** Counts the box as unsaved work while it holds something the document does not. */
+  const track = (): void => session.track(change(contents.current) ? retry : null)
+  const latest = useRef({ commit, track })
+  latest.current = { commit, track }
+  useEffect(() => latest.current.track())
+
+  // Refused: the caret where it was, and the box in view unless the person is scrolling elsewhere.
+  useEffect(() => {
+    if (applying || !comeBack.current) return
+    const show = comeBack.current === 'show'
+    comeBack.current = null
+    const el = area.current
+    if (!el) return
+    if (show) box.current?.scrollIntoView({ block: 'nearest' })
+    el.focus({ preventScroll: true })
+    const caret = lastCaret.current
+    if (caret && el.contains(caret.commonAncestorContainer)) {
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(caret)
+    }
+  }, [applying])
+
+  // Scrolled out of view: the typing goes into the document, as a click elsewhere would do.
+  const seen = useRef(false)
+  useEffect(() => {
+    if (visible) seen.current = true
+    else if (seen.current) void latest.current.commit(true)
+  }, [visible])
+
+  // The page's layer goes away with the box open (another tab, another view): the typing is applied.
+  // Started here, while what the box shows can still be read.
+  useLayoutEffect(() => {
+    onPage.current = true
+    return () => {
+      onPage.current = false
+      if (session.done) return
+      if (!useStore.getState().docs[docId]) session.drop()
+      else if (typing.has(docId)) void latest.current.commit()
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const cancel = (): void => {
-    done.current = true
+    session.drop()
     onClose()
   }
 
@@ -604,12 +712,12 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
   useEffect(() => {
     const onDown = (e: MouseEvent): void => {
       // The panel's FORMAT TEXT section and this box's own dropdowns and spelling menu (opened outside it) are part of the box.
-      if ((e.target as Element).closest?.('[data-format-panel], [data-select-list], [data-colour-picker], [data-context-menu]')) return
-      if (box.current && !box.current.contains(e.target as Node)) void commit()
+      if ((e.target as Element).closest?.('[data-format-panel], [data-select-list], [data-colour-picker], [data-context-menu], [data-toasts]')) return
+      if (box.current && !box.current.contains(e.target as Node)) void latest.current.commit()
     }
     window.addEventListener('mousedown', onDown, true)
     return () => window.removeEventListener('mousedown', onDown, true)
-  }, [commit])
+  }, [])
 
   const startDrag = (e: React.MouseEvent, kind: 'move' | 'width'): void => {
     e.preventDefault()
@@ -694,7 +802,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
               if (!el) return
               const western = /[0-9]/.test(readNow().text)
               mapText(el, (t) => (western ? t.replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d))) : t.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))))
-              setText(readNow().text)
+              changed()
             }}
           >
             <span className="text-[12px] leading-none">١٢٣</span>
@@ -704,11 +812,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
             <ToolbarButton
               label={t('delete')}
               className="text-danger"
-              onClick={() => {
-                done.current = true
-                onClose()
-                void apply(view.info.id, { op: 'replaceText', page, box: para.lines[0]!, text: '' }, t('delete'))
-              }}
+              onClick={() => void commit(false, { op: { op: 'replaceText', page, box: para.lines[0]!, text: '' }, label: t('delete') })}
             >
               <Trash2 size={15} />
             </ToolbarButton>
@@ -730,7 +834,8 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
 
         <div
           ref={area}
-          contentEditable
+          contentEditable={!applying}
+          aria-busy={applying || undefined}
           suppressContentEditableWarning
           role="textbox"
           aria-multiline="true"
@@ -739,7 +844,7 @@ function TextBoxEditor({ view, page, scale, target, onClose }: { view: DocView; 
           data-placeholder={t('typeHere')}
           data-rich-editor=""
           onInput={() => {
-            setText(readNow().text)
+            changed()
             checkSpelling(400)
           }}
           onContextMenu={(e) => {
