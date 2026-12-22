@@ -1,4 +1,5 @@
 import type { Alignment, StyleRun } from '../paragraphs'
+import type { WesternDigits } from './digitshapes'
 import type { Paint, PathOp, RGB, Stroke } from './drawings'
 import type { Rule } from './scene'
 
@@ -116,4 +117,6 @@ export interface DocModel {
   footer: string | null
   /** The most common text size: body text. */
   bodySize: number
+  /** Digits kept as printed: the fonts that draw Arabic-Indic codes as Western digits (digitshapes.ts). */
+  westernDigits?: WesternDigits
 }

@@ -429,14 +429,17 @@ const latinCount = (s: string): number => s.match(LATIN)?.length ?? 0
 const NOT_XML = new RegExp(`[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F${String.fromCodePoint(0xfffe, 0xffff)}]`, 'g')
 export const xmlSafe = (text: string): string => text.replace(NOT_XML, '')
 
-function normalise(text: string, options: BuildOptions): string {
-  // A stray letter the file maps to nothing (U+FFFD) is not text (§68).
-  let t = xmlSafe(withoutUnmapped(text)).normalize('NFKC')
+/** The person's choices for text: tatweel removed, digits in one form. */
+export function asChosen(text: string, options: Pick<BuildOptions, 'removeTatweel' | 'digits'>): string {
+  let t = text
   if (options.removeTatweel) t = t.replace(/ـ+/g, '')
   if (options.digits === 'western') t = t.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
   else if (options.digits === 'arabic') t = t.replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)))
   return t
 }
+
+// A stray letter the file maps to nothing (U+FFFD) is not text (§68).
+const normalise = (text: string, options: BuildOptions): string => asChosen(xmlSafe(withoutUnmapped(text)).normalize('NFKC'), options)
 
 const sameStyle = (a: StyleRun, b: StyleRun): boolean =>
   a.bold === b.bold && a.italic === b.italic && Math.abs(a.size - b.size) < 0.6 && a.family === b.family && a.kind === b.kind && a.colour.every((v, i) => Math.abs(v - b.colour[i]!) < 0.02) && a.link === b.link
@@ -831,12 +834,15 @@ export interface PageLines {
   geometry: { width: number; height: number }
   lines: StyledLine[]
   unreadable: StyledLine[]
+  /** Lines not set across the page (sideways text): no writer's model has them, a sheet does. */
+  turned: StyledLine[]
 }
 
-export function pageLinesOf(doc: PdfDoc, options: Pick<BuildOptions, 'pages' | 'keepFonts'>): PageLines[] {
+export function pageLinesOf(doc: PdfDoc, options: Pick<BuildOptions, 'pages' | 'keepFonts'> & { glyphs?: boolean }): PageLines[] {
   const targets = options.pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)
   return targets.map((p) => {
-    const all = styledLines(doc, p, { reading: true, links: true }).filter((l) => l.horizontal)
+    const read = styledLines(doc, p, { reading: true, links: true, glyphs: options.glyphs })
+    const all = read.filter((l) => l.horizontal)
     // Lines the file maps to nothing are left out of the text and come back as pictures (§68),
     // unless text recognition read them first (ocrlines.ts, §138).
     // Gibberish from a font whose map gives the wrong letters is no better (§138): unless the
@@ -844,7 +850,7 @@ export function pageLinesOf(doc: PdfDoc, options: Pick<BuildOptions, 'pages' | '
     const garbled = options.keepFonts ? new Set<string>() : garbledFonts(all)
     const lost = (l: StyledLine): boolean => pictureLine(l.text) || garbledLine(l, garbled)
     const { width, height } = pageGeometry(doc, p)
-    return { index: p, geometry: { width, height }, lines: all.filter((l) => !lost(l)), unreadable: all.filter(lost) }
+    return { index: p, geometry: { width, height }, lines: all.filter((l) => !lost(l)), unreadable: all.filter(lost), turned: read.filter((l) => !l.horizontal) }
   })
 }
 
@@ -949,7 +955,7 @@ export function buildModel(doc: PdfDoc, options: BuildOptions, pageLines: PageLi
       const length = b.runs.reduce((n, r) => n + r.text.length, 0)
       if (s >= bodySize * 1.2 && length < 200) b.heading = Math.min(3, headingSizes.indexOf(s) + 1) as 1 | 2 | 3
     }
-  return { pages, header, footer, bodySize }
+  return { pages, header, footer, bodySize, ...(options.westernDigits ? { westernDigits: options.westernDigits } : {}) }
 }
 
 /** The size most of a paragraph's letters have. */

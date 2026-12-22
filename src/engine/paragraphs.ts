@@ -63,6 +63,8 @@ export interface StyledLine {
   icons?: Box[]
   /** A bullet joined to its text (joinBullets): its own runs and box, and the text's box without it. */
   marker?: { runs: StyleRun[]; box: Box; textBox: Box }
+  /** The line's letters in reading order, each at its place (lines read with `glyphs`). */
+  glyphs?: Glyph[]
 }
 
 export type Alignment = 'start' | 'end' | 'centre' | 'justify'
@@ -746,6 +748,8 @@ function mostCommon<T>(values: T[], key: (v: T) => string): T {
 }
 
 export interface LineOptions {
+  /** Each line with its letters and their places: a spreadsheet cuts lines into cells (office/xlsx.ts). */
+  glyphs?: boolean
   /**
    * Letters in reading order from their places on the page (readorder.ts): pieces of one line
    * joined, mixed Arabic and Latin text in logical order, letter-spaced words without the spaces
@@ -855,6 +859,7 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
   } finally {
     free(stext, page)
   }
+  const withGlyphs = (line: StyledLine | null, own: Glyph[]): StyledLine | null => (line && options.glyphs ? { ...line, glyphs: own } : line)
   if (options.reading) {
     const across = joinPieces(pieces.filter((p) => p.horizontal).map((p) => p.glyphs))
     const lines = across.flatMap(splitAtGaps)
@@ -864,16 +869,16 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
     for (const line of lines) {
       // Clusters are taken per MuPDF piece order inside the joined line, which keeps marks with their letters.
       const ordered = readingOrder(clustersOf(line), pageAsRead)
-      const built = lineOf(ordered.glyphs, true, ordered.rtl)
+      const built = withGlyphs(lineOf(ordered.glyphs, true, ordered.rtl), ordered.glyphs)
       if (built) out.push(ordered.tracking > 0 ? { ...built, runs: built.runs.map((r) => ({ ...r, tracking: ordered.tracking })) } : built)
     }
     for (const p of pieces.filter((p) => !p.horizontal)) {
-      const built = lineOf(p.glyphs, false)
+      const built = withGlyphs(lineOf(p.glyphs, false), p.glyphs)
       if (built) out.push(built)
     }
   } else {
     for (const p of pieces) {
-      const built = lineOf(p.glyphs, p.horizontal)
+      const built = withGlyphs(lineOf(p.glyphs, p.horizontal), p.glyphs)
       if (built) out.push(built)
     }
   }
@@ -1064,6 +1069,10 @@ function joinBullets(lines: StyledLine[]): StyledLine[] {
     if (!text) continue
     gone.add(marker)
     text.marker = { runs: marker.runs.map((r) => ({ ...r })), box: [...marker.box], textBox: [...text.box] }
+    if (marker.glyphs?.length && text.glyphs) {
+      const last = marker.glyphs[marker.glyphs.length - 1]!
+      text.glyphs = [...marker.glyphs, { ...last, c: ' ', width: 0 }, ...text.glyphs]
+    }
     text.text = `${marker.text} ${text.text}`
     text.runs = [...marker.runs.map((r) => ({ ...r, text: `${r.text} ` })), ...text.runs]
     text.box = [Math.min(marker.box[0], text.box[0]), Math.min(marker.box[1], text.box[1]), Math.max(marker.box[2], text.box[2]), Math.max(marker.box[3], text.box[3])]
@@ -1242,8 +1251,8 @@ export function withoutOverprints<L extends { text: string; box: Box; baseline: 
 const SYMBOLS: Record<string, string> = { '\uF8E8': '\u00AE', '\uF8E9': '\u00A9', '\uF8EA': '\u2122', '\uF6DA': '\u00AE', '\uF6D9': '\u00A9', '\uF6DB': '\u2122' }
 const HAS_PRIVATE = /[\uF8E8-\uF8EA\uF6D9-\uF6DB]/
 const PRIVATE = /[\uF8E8-\uF8EA\uF6D9-\uF6DB]/g
-function realSymbols<L extends { text: string; runs: Array<{ text: string }> }>(line: L): L {
+function realSymbols<L extends { text: string; runs: Array<{ text: string }>; glyphs?: Glyph[] }>(line: L): L {
   if (!HAS_PRIVATE.test(line.text)) return line
   const fix = (t: string): string => t.replace(PRIVATE, (c) => SYMBOLS[c] ?? c)
-  return { ...line, text: fix(line.text), runs: line.runs.map((r) => ({ ...r, text: fix(r.text) })) }
+  return { ...line, text: fix(line.text), runs: line.runs.map((r) => ({ ...r, text: fix(r.text) })), ...(line.glyphs ? { glyphs: line.glyphs.map((g) => ({ ...g, c: fix(g.c) })) } : {}) }
 }
