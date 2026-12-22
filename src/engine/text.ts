@@ -1,5 +1,7 @@
 import { free, type PdfDoc } from './mupdf'
 import type { mupdf as MupdfNs } from './mupdf'
+import { numberOrders } from './numbers'
+import { turnedNumbers } from './ocr/layer'
 
 /**
  * Reading text out of a page, and searching it.
@@ -25,6 +27,11 @@ export interface TextLine {
   /** The line's text in reading order. */
   text: string
   box: [number, number, number, number]
+  /**
+   * The line with its numbers' groups read the other way round (numbers.ts), when that differs: which
+   * group of "٠٥٠ ١٢٣ ٤٥٦٧" comes first is not always certain, so a search looks in these too.
+   */
+  others?: { ltr?: Glyph[]; rtl?: Glyph[] }
 }
 
 const ARABIC_BASE_LETTER = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FF]/
@@ -52,35 +59,64 @@ export function repairLigatureOrder(glyphs: Array<{ c: string; width: number }>)
 
 export function extractLines(doc: PdfDoc, pageIndex: number): TextLine[] {
   const page = doc.loadPage(pageIndex)
-  const lines: TextLine[] = []
-  let current: Glyph[] = []
-  let lineBox: [number, number, number, number] = [0, 0, 0, 0]
   const stext = page.toStructuredText('preserve-whitespace')
   try {
-    stext.walk({
-      beginLine(bbox: MupdfNs.Rect) {
-        current = []
-        lineBox = [bbox[0], bbox[1], bbox[2], bbox[3]]
-      },
-      onChar(c: string, _origin: MupdfNs.Point, _font: MupdfNs.Font, _size: number, quad: MupdfNs.Quad) {
-        const xs = [quad[0], quad[2], quad[4], quad[6]]
-        const ys = [quad[1], quad[3], quad[5], quad[7]]
-        const x0 = Math.min(...xs)
-        const x1 = Math.max(...xs)
-        current.push({ c, width: x1 - x0, box: [x0, Math.min(...ys), x1, Math.max(...ys)] })
-      },
-      endLine() {
-        // Some fonts build dotted letters from a separate dot glyph with no Unicode value (Noto Naskh
-        // does); readers report it as U+FFFD or U+200B at zero width. It is not text.
-        current = current.filter((g) => !(g.width < 0.01 && (g.c === '\uFFFD' || g.c === '\u200B')))
-        repairLigatureOrder(current)
-        lines.push({ glyphs: current, text: current.map((g) => g.c).join(''), box: lineBox })
-      }
-    })
+    return linesOf(stext, turnedNumbers(doc, pageIndex, page))
   } finally {
     free(stext, page)
   }
+}
+
+/**
+ * The lines of a page's structured text, their ligatures and numbers in reading order. `turned`:
+ * numbers an old recognition layer holds backwards (ocr/layer.ts); each digit is taken to stand
+ * where the scan shows it.
+ */
+function linesOf(stext: MupdfNs.StructuredText, turned: Array<Array<[number, number]>>): TextLine[] {
+  const lines: TextLine[] = []
+  let current: Glyph[] = []
+  let lineBox: [number, number, number, number] = [0, 0, 0, 0]
+  let along: [number, number] = [1, 0]
+  let backwards = new Map<number, Glyph[]>()
+  stext.walk({
+    beginLine(bbox: MupdfNs.Rect, _wmode: number, dir: MupdfNs.Point) {
+      current = []
+      lineBox = [bbox[0], bbox[1], bbox[2], bbox[3]]
+      along = [dir[0], dir[1]]
+      backwards = new Map()
+    },
+    onChar(c: string, origin: MupdfNs.Point, _font: MupdfNs.Font, _size: number, quad: MupdfNs.Quad) {
+      const xs = [quad[0], quad[2], quad[4], quad[6]]
+      const ys = [quad[1], quad[3], quad[5], quad[7]]
+      const x0 = Math.min(...xs)
+      const x1 = Math.max(...xs)
+      const glyph: Glyph = { c, width: x1 - x0, box: [x0, Math.min(...ys), x1, Math.max(...ys)] }
+      current.push(glyph)
+      const number = turned.findIndex((at) => at.some(([x, y]) => Math.abs(x - origin[0]) < 0.05 && Math.abs(y - origin[1]) < 0.05))
+      if (number >= 0) backwards.set(number, [...(backwards.get(number) ?? []), glyph])
+    },
+    endLine() {
+      // Some fonts build dotted letters from a separate dot glyph with no Unicode value (Noto Naskh
+      // does); readers report it as U+FFFD or U+200B at zero width. It is not text.
+      current = current.filter((g) => !(g.width < 0.01 && (g.c === '\uFFFD' || g.c === '\u200B')))
+      repairLigatureOrder(current)
+      for (const number of backwards.values()) mirror(number, along)
+      const { glyphs, ltr, rtl } = numberOrders(current, along)
+      lines.push({ glyphs, text: glyphs.map((g) => g.c).join(''), box: lineBox, ...(ltr || rtl ? { others: { ...(ltr ? { ltr } : {}), ...(rtl ? { rtl } : {}) } } : {}) })
+    }
+  })
   return lines
+}
+
+/** Puts each glyph of a number where its counterpart from the other end stands. */
+function mirror(number: Glyph[], [dx, dy]: [number, number]): void {
+  const middle = ({ box }: Glyph): number => ((box[0] + box[2]) / 2) * dx + ((box[1] + box[3]) / 2) * dy
+  const half = ({ box }: Glyph): number => (Math.abs((box[2] - box[0]) * dx) + Math.abs((box[3] - box[1]) * dy)) / 2
+  const ends = Math.min(...number.map((g) => middle(g) - half(g))) + Math.max(...number.map((g) => middle(g) + half(g)))
+  for (const g of number) {
+    const move = ends - 2 * middle(g)
+    g.box = [g.box[0] + move * dx, g.box[1] + move * dy, g.box[2] + move * dx, g.box[3] + move * dy]
+  }
 }
 
 export function extractText(doc: PdfDoc, pageIndex: number): string {
@@ -143,10 +179,14 @@ export function foldQuery(s: string, matchCase = false): string {
   return foldString(s, matchCase).replace(/\s+/g, ' ').trim()
 }
 
+/** Arabic-Indic and Persian digits as Western ones, character for character. */
+export const westernDigits = (s: string): string => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+
+/** Each character as foldChar, and digits in any script alike: a number is found however it is typed. */
 export function foldString(s: string, matchCase = false): string {
   let out = ''
   for (const c of s) out += foldChar(c, matchCase)
-  return out
+  return westernDigits(out)
 }
 
 /** How Find (and Replace) compares: letter case, and whether a match must be a whole word. */
@@ -253,23 +293,59 @@ export interface TextRun {
 }
 
 export function textRuns(lines: TextLine[], acrossLines = true): TextRun[] {
-  return runsOf(lines, acrossLines).map((run) => {
-    const units: string[] = []
-    const where: TextRun['where'] = []
-    run.forEach((line, li) => {
-      const before = units[units.length - 1]
-      const first = line.glyphs[0]?.c
-      if (li > 0 && before !== undefined && first !== undefined && !/\s/.test(before) && !/\s/.test(first)) {
-        units.push(' ')
-        where.push(null)
-      }
-      line.glyphs.forEach((g, gi) => {
-        units.push(g.c)
-        where.push([li, gi])
-      })
+  return runsOf(lines, acrossLines).map(textRun)
+}
+
+function textRun(lines: TextLine[]): TextRun {
+  const units: string[] = []
+  const where: TextRun['where'] = []
+  lines.forEach((line, li) => {
+    const before = units[units.length - 1]
+    const first = line.glyphs[0]?.c
+    if (li > 0 && before !== undefined && first !== undefined && !/\s/.test(before) && !/\s/.test(first)) {
+      units.push(' ')
+      where.push(null)
+    }
+    line.glyphs.forEach((g, gi) => {
+      units.push(g.c)
+      where.push([li, gi])
     })
-    return { lines: run, units, where }
   })
+  return { lines, units, where }
+}
+
+/** A match in a run of lines: the reading of the run it is in, and its first and last unit there. */
+export interface RunMatch {
+  run: TextRun
+  range: [number, number]
+  /** The letters it covers, whichever reading found it. */
+  glyphs: Set<Glyph>
+}
+
+/**
+ * What `find` matches in the run's characters, as the lines read and with their numbers' groups the
+ * other way round (TextLine.others). A match on letters another match already covers is not repeated.
+ */
+export function matchRun(run: TextRun, find: (units: string[]) => Array<[number, number]>): RunMatch[] {
+  const matchesIn = (r: TextRun): RunMatch[] => {
+    return find(r.units).map((range) => {
+      const glyphs = r.where.slice(range[0], range[1] + 1).flatMap((w) => (w ? [r.lines[w[0]]!.glyphs[w[1]]!] : []))
+      return { run: r, range, glyphs: new Set(glyphs.filter((g) => g.width >= 0.01 || !isSpace(g.c))) }
+    })
+  }
+  const found = matchesIn(run)
+  if (!run.lines.some((l) => l.others)) return found
+  for (const way of ['ltr', 'rtl'] as const) {
+    if (!run.lines.some((l) => l.others?.[way])) continue
+    const lines = run.lines.map((l) => ({ ...l, glyphs: l.others?.[way] ?? l.glyphs }))
+    found.push(...matchesIn(textRun(lines)))
+  }
+  const kept = found.filter((m, i) => !found.some((o, j) => j !== i && (o.glyphs.size > m.glyphs.size || (j < i && o.glyphs.size === m.glyphs.size)) && [...m.glyphs].every((g) => o.glyphs.has(g))))
+  // In the order the run reads, whichever reading found them.
+  const order = new Map<Glyph, number>()
+  for (const l of run.lines) for (const g of l.glyphs) order.set(g, order.size)
+  const first = (m: RunMatch): number => Math.min(...[...m.glyphs].map((g) => order.get(g) ?? Infinity))
+  return kept.map((m) => ({ m, at: first(m) })).sort((a, b) => a.at - b.at).map((e) => e.m)
 }
 
 /** One rectangle per line that units `a` to `b` of a run touch, in line order. */
@@ -290,8 +366,8 @@ export function searchLines(lines: TextLine[], needle: string, pageIndex: number
   if (!foldString(needle, options.matchCase).trim()) return []
   const hits: SearchHit[] = []
   for (const run of textRuns(lines, options.acrossLines !== false)) {
-    for (const [a, b] of matchUnits(run.units, needle, options)) {
-      const boxes = runBoxes(run, a, b)
+    for (const m of matchRun(run, (units) => matchUnits(units, needle, options))) {
+      const boxes = runBoxes(m.run, ...m.range)
       if (!boxes.length) continue
       hits.push({ page: pageIndex, boxes })
       if (hits.length >= limit) return hits
@@ -353,6 +429,16 @@ function glyphAt(line: TextLine, x: number): number {
 
 const isSpace = (c: string): boolean => /\s/.test(c)
 
+/** The characters between two points: from line `la`, character `ga`, to line `lb`, character `gb`. */
+export function selectRange(lines: TextLine[], from: [number, number], to: [number, number]): { la: number; ga: number; lb: number; gb: number } | null {
+  const la = lineAt(lines, from[0], from[1])
+  const lb = lineAt(lines, to[0], to[1])
+  if (la < 0 || lb < 0) return null
+  const ga = glyphAt(lines[la]!, from[0])
+  const gb = glyphAt(lines[lb]!, to[0])
+  return lb < la || (la === lb && gb < ga) ? { la: lb, ga: gb, lb: la, gb: ga } : { la, ga, lb, gb }
+}
+
 /**
  * The text between two points, as a reader's text selection takes it: from the character
  * under the first point to the one under the second, in reading order, whole lines in
@@ -372,15 +458,9 @@ export function selectText(lines: TextLine[], from: [number, number], to: [numbe
     ga = 0
     gb = lines[lb]!.glyphs.length - 1
   } else {
-    la = lineAt(lines, from[0], from[1])
-    lb = lineAt(lines, to[0], to[1])
-    if (la < 0 || lb < 0) return null
-    ga = glyphAt(lines[la]!, from[0])
-    gb = glyphAt(lines[lb]!, to[0])
-  }
-  if (lb < la || (la === lb && gb < ga)) {
-    ;[la, lb] = [lb, la]
-    ;[ga, gb] = [gb, ga]
+    const range = selectRange(lines, from, to)
+    if (!range) return null
+    ;({ la, lb, ga, gb } = range)
   }
   if (unit === 'word') {
     const a = lines[la]!.glyphs
