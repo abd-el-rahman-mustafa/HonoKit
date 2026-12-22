@@ -3,7 +3,7 @@ import { detectDirection } from '../bidi'
 import { PdfError } from '../errors'
 import { free, mupdf, openPdf, saveBytes } from '../mupdf'
 import { FontSet, measureLine, pageFrame, placeOverlay, type Frame } from '../stamp'
-import { extractLines } from '../text'
+import { countLetters, extractLines, HAS_TEXT } from '../text'
 import { cropImage, openOcr, type OcrEngine, type Reading, type RgbaImage } from './engine'
 
 /**
@@ -23,8 +23,6 @@ export interface OcrOptions {
   signal?: AbortSignal
 }
 
-/** A page counts as having text when it has more than this many letters or digits. */
-const HAS_TEXT = 30
 /** Pages are read at this resolution: scans are usually 200–300 dpi, and S5 measured 150 dpi on print. */
 const DPI = 200
 
@@ -125,17 +123,13 @@ function tagOcrLayers(doc: ReturnType<typeof openPdf>, frames: Frame[]): void {
   }
 }
 
-function letters(doc: ReturnType<typeof openPdf>, page: number): number {
-  return extractLines(doc, page).reduce((n, l) => n + (l.text.match(/[\p{L}\p{N}]/gu)?.length ?? 0), 0)
-}
-
 export async function recogniseText(bytes: Uint8Array, options: OcrOptions, password?: string, progress?: (fraction: number, message?: string) => void): Promise<{ bytes: Uint8Array; pages: number; lines: number; skipped: number }> {
   const doc = openPdf(bytes, password)
   let engine: OcrEngine | null = null
   try {
     const count = doc.countPages()
     const targets = options.pages ?? Array.from({ length: count }, (_, i) => i)
-    const todo = targets.filter((p) => options.redo || letters(doc, p) <= HAS_TEXT)
+    const todo = targets.filter((p) => options.redo || countLetters(extractLines(doc, p)) <= HAS_TEXT)
     if (todo.length === 0) return { bytes, pages: 0, lines: 0, skipped: targets.length }
     // Recognising a page again replaces the layer we wrote last time (tagged, or detected on files
     // from earlier versions); the page's own text, if any, stays as it is.

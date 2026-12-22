@@ -26,8 +26,8 @@ export function RedactLayer({ view, page, scale }: { view: DocView; page: number
     const r = layer.current!.getBoundingClientRect()
     return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale]
   }
-  const mark = (boxes: Box[]): void => {
-    if (boxes.length) void apply(id, { op: 'redactMark', author: author || undefined, marks: boxes.map((box) => ({ page, box })) }, t('redact.marking'))
+  const mark = (boxes: Box[], fit = false): void => {
+    if (boxes.length) void apply(id, { op: 'redactMark', author: author || undefined, marks: boxes.map((box) => ({ page, box, fit })) }, t('redact.marking'))
   }
 
   const onDown = (e: React.MouseEvent): void => {
@@ -73,7 +73,7 @@ export function RedactLayer({ view, page, scale }: { view: DocView; page: number
         } else {
           void window.api.selectText(id, page, start, end, 'char').then((r) => {
             setPreview([])
-            if (r.ok && r.value) mark(r.value.boxes)
+            if (r.ok && r.value) mark(r.value.boxes, true)
           })
         }
       }

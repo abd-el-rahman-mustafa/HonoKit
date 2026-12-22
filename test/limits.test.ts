@@ -51,7 +51,7 @@ describe('phone numbers are redacted whole', () => {
     lines.forEach((l, i) => page.drawText(l, { x: 20, y: 260 - i * 30, size: 12, font }))
     const doc = openPdf(new Uint8Array(await pdf.save()))
     try {
-      const found = findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).map((h) => h.text)
+      const found = findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).hits.map((h) => h.text)
       expect(found).toEqual(['+1 555.987.6543', '0044 20 7946 0018', '+49.2151.123456', '+33 1 23 45 67 89 01', '+971 50 123 4567'])
     } finally {
       free(doc)
@@ -64,7 +64,7 @@ describe('phone numbers are redacted whole', () => {
     pdf.addPage([500, 100]).drawText('On 01.10.2026 the ratio was 0.1234567 for item 12 345', { x: 20, y: 50, size: 12, font })
     const doc = openPdf(new Uint8Array(await pdf.save()))
     try {
-      expect(findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true })).toEqual([])
+      expect(findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).hits).toEqual([])
     } finally {
       free(doc)
     }

@@ -6,9 +6,12 @@ import { removeFieldsOf } from './forms'
 import { removeThreads } from './markup'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
-import { extractLines } from './text'
+import { pagePictures } from './pictures'
+import { countLetters, extractLines, foldQuery, HAS_TEXT, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, type TextLine } from './text'
 import { drawnResources, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
+import { lettersNear, type Letter } from './letters'
+import { centreInside, fittedMarks, mustGo, partlyMarked, removeMarkedText } from './redacttext'
 import { dropRemovedAnnotRefs } from './structtext'
 
 /**
@@ -96,79 +99,138 @@ function ibanValid(text: string): boolean {
 /** Arabic-Indic digits read as Western ones, character for character (positions stay the same). */
 const westernDigits = (s: string): string => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
 
-/**
- * Finds words or patterns to redact. Words are matched whole or as part of a word, ignoring
- * case and Arabic vowel marks; patterns run on each line with Arabic-Indic digits read as digits.
- */
-export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: RedactPattern[]; wholeWords: boolean }): RedactHit[] {
-  const hits: RedactHit[] = []
-  // Turkish İ and ı fold to i one for one (toLowerCase makes İ two characters); white space as one space.
-  const fold = (s: string): string => westernDigits(s).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
-  const words = query.words.map((w) => w.trim()).filter(Boolean)
-  for (let p = 0; p < doc.countPages(); p++) {
-    for (const line of extractLines(doc, p)) {
-      // Glyph i is character i of `text` (text.ts); folding drops marks, so keep a map back.
-      const map: number[] = []
-      let folded = ''
-      line.glyphs.forEach((g, i) => {
-        const f = fold(g.c)
-        for (let k = 0; k < f.length; k++) {
-          // A phrase still matches where the page has two spaces in a row.
-          if (f[k] === ' ' && folded.endsWith(' ')) continue
-          folded += f[k]
-          map.push(i)
-        }
-      })
-      const add = (start: number, end: number): void => {
-        const first = map[start]
-        const last = map[end - 1]
-        if (first === undefined || last === undefined) return
-        let box: Box | null = null
-        for (let i = Math.min(first, last); i <= Math.max(first, last); i++) {
-          const b = line.glyphs[i]!.box
-          box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : [...b]
-        }
-        if (!box) return
-        const text = line.glyphs.slice(Math.min(first, last), Math.max(first, last) + 1).map((g) => g.c).join('')
-        hits.push({ page: p, boxes: [box], text, context: line.text.trim().slice(0, 120) })
-      }
-      for (const word of words) {
-        const needle = fold(word)
-        let from = 0
-        for (;;) {
-          const at = folded.indexOf(needle, from)
-          if (at < 0) break
-          const end = at + needle.length
-          const edge = (i: number): boolean => i < 0 || i >= folded.length || !/[\p{L}\p{N}]/u.test(folded[i]!)
-          if (!query.wholeWords || (edge(at - 1) && edge(end))) add(at, end)
-          from = end
-        }
-      }
-      for (const pattern of query.patterns) {
-        for (const m of folded.matchAll(PATTERNS[pattern])) {
-          if (pattern === 'card') {
-            const end = cardEnd(m[0])
-            if (end > 0) add(m.index!, m.index! + end)
-            continue
-          }
-          if (pattern === 'iban' && !ibanValid(m[0])) continue
-          if (pattern === 'phone' && m[0].replace(/\D/g, '').length < 8) continue
-          add(m.index!, m.index! + m[0].length)
-        }
-      }
-    }
-  }
-  return hits
+/** Direction marks and joiners that show nothing and Find does not fold: a name with one inside is still the name. */
+function invisible(c: string): boolean {
+  const n = c.codePointAt(0) ?? 0
+  return n === 0x061c || n === 0x200e || n === 0x200f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2060 && n <= 0x2064) || (n >= 0x2066 && n <= 0x2069)
 }
 
-/** Adds redaction marks (Redact annotations, a red outline until applied). */
-export function markForRedaction(bytes: Uint8Array, marks: Array<{ page: number; box: Box }>, password?: string, author?: string): Uint8Array {
+/** A character as words are compared here, before Find's own folding: any digits, no invisible marks. */
+const plain = (s: string): string => westernDigits([...s].filter((c) => !invisible(c)).join(''))
+
+/** What goes on a word when "Whole words" is on. Looser than Find's (an underscore ends a word): finding more is the safe side. */
+const WORD_CHAR = /[\p{L}\p{N}]/u
+
+type Range = [number, number]
+
+/** Matches that share characters as one: "ana" in "banana" is one mark over "anana". */
+function merged(ranges: Range[]): Range[] {
+  const out: Range[] = []
+  for (const [a, b] of ranges) {
+    const last = out[out.length - 1]
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b)
+    else out.push([a, b])
+  }
+  return out
+}
+
+/** A page's lines folded for the patterns alone: digits as Western, vowel marks out, spaces as one. */
+function foldForPatterns(line: TextLine): { folded: string; map: number[] } {
+  // Turkish İ and ı fold to i one for one (toLowerCase makes İ two characters).
+  const fold = (s: string): string => westernDigits(s).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
+  // Glyph i is character i of `text` (text.ts); folding drops marks, so keep a map back.
+  const map: number[] = []
+  let folded = ''
+  line.glyphs.forEach((g, i) => {
+    for (const c of fold(g.c).split('')) {
+      if (c === ' ' && folded.endsWith(' ')) continue
+      folded += c
+      map.push(i)
+    }
+  })
+  return { folded, map }
+}
+
+/** The pattern's matches in one line, as its first and last glyph. */
+function patternRanges({ folded, map }: { folded: string; map: number[] }, pattern: RedactPattern): Range[] {
+  const out: Range[] = []
+  for (const m of folded.matchAll(PATTERNS[pattern])) {
+    let length = m[0].length
+    if (pattern === 'card') length = cardEnd(m[0])
+    if (length <= 0) continue
+    if (pattern === 'iban' && !ibanValid(m[0])) continue
+    if (pattern === 'phone' && m[0].replace(/\D/g, '').length < 8) continue
+    out.push([map[m.index!]!, map[m.index! + length - 1]!])
+  }
+  return out
+}
+
+/** A page Recognize text would read: hardly any letters, and a picture or letters that map to nothing. */
+function needsRecognition(doc: PdfDoc, page: number, lines: TextLine[]): boolean {
+  if (countLetters(lines) > HAS_TEXT) return false
+  return unreadable(lines.map((l) => l.text).join('')) || pagePictures(doc, page).length > 0
+}
+
+export interface RedactSearch {
+  hits: RedactHit[]
+  /** With "Whole words": how many more matches are part of a longer word, and so not in `hits`. */
+  inside: number
+  /** When nothing was found: how many pages have no text to search until it is recognised. */
+  noText: number
+}
+
+/**
+ * Finds words or patterns to redact. Words are found wherever the app's Find finds them (its own
+ * folding and its joining of wrapped lines, text.ts), and beyond it with any digits; a match that
+ * wraps has a box on each line. Patterns run on each line with Arabic-Indic digits read as digits.
+ */
+export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: RedactPattern[]; wholeWords: boolean }): RedactSearch {
+  const hits: RedactHit[] = []
+  let inside = 0
+  let noText = 0
+  // One word typed in two spellings that compare alike is searched once.
+  const words = [...new Set(query.words.map((w) => foldQuery(plain(w))).filter(Boolean))]
+  for (let p = 0; p < doc.countPages(); p++) {
+    const lines = extractLines(doc, p)
+    const found: Array<{ line: number; hit: RedactHit }> = []
+    let lineOf = 0
+    for (const run of textRuns(lines)) {
+      const units = run.units.map(plain)
+      const add = ([a, b]: Range): void => {
+        const boxes = runBoxes(run, a, b)
+        const touched = run.where.slice(a, b + 1).filter((w) => w !== null)
+        if (!boxes.length || !touched.length) return
+        const first = touched[0]![0]
+        const context = run.lines.slice(first, touched[touched.length - 1]![0] + 1).map((l) => l.text.trim())
+        found.push({ line: lineOf + first, hit: { page: p, boxes, text: run.units.slice(a, b + 1).join(''), context: context.join(' ').slice(0, 120) } })
+      }
+      for (const word of words) {
+        const all = merged(matchUnits(units, word, { overlapping: true }))
+        const chosen = query.wholeWords ? merged(matchUnits(units, word, { overlapping: true, wholeWords: true, wordChar: WORD_CHAR })) : all
+        chosen.forEach(add)
+        inside += all.filter(([a, b]) => !chosen.some((c) => c[0] <= b && a <= c[1])).length
+      }
+      lineOf += run.lines.length
+    }
+    lines.forEach((line, i) => {
+      const folded = foldForPatterns(line)
+      for (const pattern of query.patterns)
+        for (const [a, b] of patternRanges(folded, pattern)) {
+          const glyphs = line.glyphs.slice(a, b + 1)
+          const box: Box = [Math.min(...glyphs.map((g) => g.box[0])), Math.min(...glyphs.map((g) => g.box[1])), Math.max(...glyphs.map((g) => g.box[2])), Math.max(...glyphs.map((g) => g.box[3]))]
+          found.push({ line: i, hit: { page: p, boxes: [box], text: glyphs.map((g) => g.c).join(''), context: line.text.trim().slice(0, 120) } })
+        }
+    })
+    // Down the page, whatever found it.
+    hits.push(...found.sort((x, y) => x.line - y.line).map((f) => f.hit))
+    if (!hits.length && needsRecognition(doc, p, lines)) noText++
+  }
+  return { hits, inside, noText: hits.length ? 0 : noText }
+}
+
+/**
+ * Adds redaction marks (Redact annotations, a red outline until applied). A mark with `fit` is on
+ * text (from Find, or dragged along a line) and is drawn as tight as its letters; an area drawn by
+ * hand stays as it was drawn.
+ */
+export function markForRedaction(bytes: Uint8Array, marks: Array<{ page: number; box: Box; fit?: boolean | undefined }>, password?: string, author?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
-    const byPage = new Map<number, Box[]>()
-    for (const m of marks) byPage.set(m.page, [...(byPage.get(m.page) ?? []), m.box])
-    for (const [p, boxes] of byPage) {
+    const byPage = new Map<number, typeof marks>()
+    for (const m of marks) byPage.set(m.page, [...(byPage.get(m.page) ?? []), m])
+    for (const [p, wanted] of byPage) {
       if (p < 0 || p >= doc.countPages()) throw new PdfError('bad-arguments', 'No such page.')
+      const boxes = [...wanted.filter((m) => !m.fit).map((m) => m.box), ...fittedMarks(doc, p, wanted.filter((m) => m.fit).map((m) => m.box))]
       const page = doc.loadPage(p) as mupdf.PDFPage
       try {
         for (const box of boxes) {
@@ -537,10 +599,12 @@ function removeCovered(doc: PdfDoc, pageIndex: number, boxes: Box[]): void {
 /**
  * Characters still readable on the marks of `check`: text on the page (our own boxes and labels
  * aside — only the overlay XObjects named in `overlays` are left out, nothing else), and the
- * comments and field values of anything still lying on a mark.
+ * comments and field values of anything still lying on a mark. `partly`: how many letters of
+ * `before` went although less than half of them was under a mark.
  */
-function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: number; box: Box }>, overlays: Map<number, Set<string>>): number {
+function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: number; box: Box }>, overlays: Map<number, Set<string>>, before: Map<number, Letter[]>): { leftover: number; partly: number } {
   let leftover = 0
+  let partly = 0
   for (const p of pages) {
     const boxes = marks.filter((m) => m.page === p).map((m) => m.box)
     // Our overlay is blanked in this copy only, so the label's letters are not counted.
@@ -548,6 +612,10 @@ function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: numb
     const xobjects = check.findPage(p).getInheritable('Resources')
     const dict = xobjects.isDictionary() ? xobjects.get('XObject') : null
     if (ours && dict?.isDictionary()) for (const name of ours) if (dict.get(name).isStream()) dict.get(name).writeStream(new Uint8Array(0))
+    // Letters whose middle is outside the marks but whose ink is under them count too, in every layer.
+    const now = lettersNear(check, p, boxes)
+    leftover += now.filter((l) => !/[\s\p{Cn}\p{Cf}]/u.test(l.c) && l.c !== UNMAPPED && !boxes.some((b) => centreInside(l, b)) && mustGo(l, boxes)).length
+    partly += partlyMarked(before.get(p) ?? [], now, boxes).length
     for (const line of extractLines(check, p))
       for (const g of line.glyphs) {
         if (/\s/.test(g.c)) continue
@@ -569,7 +637,7 @@ function leftoverUnder(check: PdfDoc, pages: number[], marks: Array<{ page: numb
       free(page)
     }
   }
-  return leftover
+  return { leftover, partly }
 }
 
 /** XObject names in each page's resources, to tell afterwards which ones the overlay added. */
@@ -602,9 +670,10 @@ function rewritten(doc: PdfDoc): Uint8Array {
 /**
  * Applies every redaction mark. Returns how many areas went, how many characters were found
  * under them afterwards (must be 0), and whether the file was signed: its signatures no longer
- * hold, since the whole file is rewritten (as Acrobat warns).
+ * hold, since the whole file is rewritten (as Acrobat warns). `partly` counts letters that had to
+ * go though a mark covers less than half of them, so the person can be told.
  */
-export async function applyRedactions(bytes: Uint8Array, options: RedactOptions, password?: string): Promise<{ bytes: Uint8Array; areas: number; pages: number; leftover: number; signed: boolean }> {
+export async function applyRedactions(bytes: Uint8Array, options: RedactOptions, password?: string): Promise<{ bytes: Uint8Array; areas: number; pages: number; leftover: number; partly: number; signed: boolean }> {
   const doc = openPdf(bytes, password)
   try {
     const marks = redactionMarks(doc)
@@ -620,14 +689,23 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
     // Collected before the marks are applied and taken off the pages; their replies go after.
     const markObjects = redactionMarkObjects(doc, pages)
     const drawn = drawnResources(doc, pages)
+    const before = new Map<number, Letter[]>()
     for (const p of pages) {
+      const boxes = marks.filter((m) => m.page === p).map((m) => m.box)
+      const letters = lettersNear(doc, p, boxes)
+      before.set(p, letters)
       // MuPDF's rewrite of the page misreads T*, ' and " after a Td and can move text far from the
       // marks: every move is made explicit first (decisions §58).
-      try {
-        explicitLeading(doc, p)
-      } catch {
-        // left as it is
+      const steady = (): void => {
+        try {
+          explicitLeading(doc, p)
+        } catch {
+          // left as it is
+        }
       }
+      steady()
+      // The text first where a mark reaches into the lines beside it, so that they stay.
+      const textDone = removeMarkedText(doc, p, boxes, letters, steady)
       const page = doc.loadPage(p) as mupdf.PDFPage
       try {
         // The removed text's /ActualText and /Alt go with it.
@@ -635,7 +713,7 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
         // drawing that reaches past the mark's edge — an outlined word, a signature, a line of a
         // chart — otherwise keeps every one of its drawing instructions in the file, under the
         // painted box, for anyone to read back (§105).
-        clearReplacementText(doc, p, () => page.applyRedactions(false, mupdf.PDFPage.REDACT_IMAGE_PIXELS, mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED, mupdf.PDFPage.REDACT_TEXT_REMOVE))
+        clearReplacementText(doc, p, () => page.applyRedactions(false, mupdf.PDFPage.REDACT_IMAGE_PIXELS, mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_TOUCHED, textDone ? mupdf.PDFPage.REDACT_TEXT_NONE : mupdf.PDFPage.REDACT_TEXT_REMOVE))
       } finally {
         free(page)
       }
@@ -664,23 +742,21 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
         }
       }
     }
-    const before = xobjectNames(doc, pages)
+    const namesBefore = xobjectNames(doc, pages)
     placeOverlay(doc, new Uint8Array(await overlay.save()), frames)
     const after = xobjectNames(doc, pages)
-    const overlays = new Map([...after].map(([p, names]) => [p, new Set([...names].filter((n) => !before.get(p)?.has(n)))]))
+    const overlays = new Map([...after].map(([p, names]) => [p, new Set([...names].filter((n) => !namesBefore.get(p)?.has(n)))]))
     if (options.sanitize) sanitize(doc)
     // A removed comment's tag would still write it, its text included, into the file.
     dropRemovedAnnotRefs(doc)
     const out = options.sanitize ? withoutOwnedHiddenData(rewritten(doc), password) : rewritten(doc)
     // Check the saved file: nothing readable is left under any mark.
     const check = openPdf(out, password)
-    let leftover = 0
     try {
-      leftover = leftoverUnder(check, pages, marks, overlays)
+      return { bytes: out, areas: marks.length, pages: pages.length, ...leftoverUnder(check, pages, marks, overlays, before), signed }
     } finally {
       free(check)
     }
-    return { bytes: out, areas: marks.length, pages: pages.length, leftover, signed }
   } finally {
     free(doc)
   }

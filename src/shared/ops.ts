@@ -299,7 +299,8 @@ export const ChangeMarkupOp = z.object({
 export const RedactMarkOp = z.object({
   op: z.literal('redactMark'),
   author: z.string().max(120).optional(),
-  marks: z.array(z.object({ page, box })).min(1).max(5000)
+  /** `fit`: a mark on text, drawn as tight as its letters. */
+  marks: z.array(z.object({ page, box, fit: z.boolean().optional() })).min(1).max(5000)
 })
 export const RedactApplyOp = z.object({
   op: z.literal('redactApply'),

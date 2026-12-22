@@ -89,6 +89,13 @@ export function extractText(doc: PdfDoc, pageIndex: number): string {
     .join('\n')
 }
 
+/** A page counts as having text when it has more than this many letters or digits; Recognize text reads the others. */
+export const HAS_TEXT = 30
+
+export function countLetters(lines: TextLine[]): number {
+  return lines.reduce((n, l) => n + (l.text.match(/[\p{L}\p{N}]/gu)?.length ?? 0), 0)
+}
+
 /** U+FFFD: a letter whose font maps it to nothing (no usable ToUnicode map), §68. */
 export const UNMAPPED = String.fromCharCode(0xfffd)
 
@@ -124,7 +131,10 @@ export function foldChar(c: string, matchCase = false): string {
   if (!matchCase && (c === 'İ' || c === 'ı')) return 'i'
   // Greek final sigma ς is σ at the end of a word; a capital Σ folds to σ, so "ΛΟΓΟΣ" missed "λογος".
   if (!matchCase && c === 'ς') return 'σ'
+  // A presentation form folds as the letters it stands for: the lam-alef-hamza glyph is lam and a
+  // bare alef too, or a file that stores its Arabic in these forms hides the word.
   const n = c.normalize('NFKC')
+  if (n !== c) return foldString(n, matchCase)
   return matchCase ? n : n.toLowerCase()
 }
 
@@ -147,12 +157,21 @@ export interface MatchOptions {
 
 const WORD = /[\p{L}\p{N}\p{M}_]/u
 
+/** What Search & Redact asks of the same matching, where finding more is the safe side. */
+export interface MatchRules extends MatchOptions {
+  /** The characters that make a word go on (for `wholeWords`), if not Find's own. */
+  wordChar?: RegExp
+  /** Also matches that overlap the one before, so no part of a repeated phrase is passed over. */
+  overlapping?: boolean
+}
+
 /**
  * Where `query` occurs in a run of characters, compared as Find compares (Arabic letter forms,
  * vowel marks and tatweel folded; case folded unless asked). `units` are the run's characters
  * (or a line's glyphs); each match is the first and last unit it covers.
  */
-export function matchUnits(units: string[], query: string, options: MatchOptions = {}): Array<[number, number]> {
+export function matchUnits(units: string[], query: string, options: MatchRules = {}): Array<[number, number]> {
+  const word = options.wordChar ?? WORD
   const needle = foldQuery(query, options.matchCase)
   if (!needle) return []
   let folded = ''
@@ -174,9 +193,9 @@ export function matchUnits(units: string[], query: string, options: MatchOptions
     if (at < 0) break
     const end = at + needle.length
     // A whole word: no letter or digit right before or after.
-    const whole = !options.wholeWords || ((at === 0 || !WORD.test(folded[at - 1]!)) && (end >= folded.length || !WORD.test(folded[end]!)))
+    const whole = !options.wholeWords || ((at === 0 || !word.test(folded[at - 1]!)) && (end >= folded.length || !word.test(folded[end]!)))
     if (whole) out.push([owner[at]!, owner[end - 1]!])
-    from = whole ? end : at + 1
+    from = whole && !options.overlapping ? end : at + 1
   }
   return out
 }
@@ -224,14 +243,19 @@ function runsOf(lines: TextLine[], acrossLines: boolean): TextLine[][] {
   return runs
 }
 
-/** Finds a phrase in one page's already-extracted lines; a match may wrap onto the next line. */
-export function searchLines(lines: TextLine[], needle: string, pageIndex: number, limit = 500, options: SearchOptions = {}): SearchHit[] {
-  if (!foldString(needle, options.matchCase).trim()) return []
-  const hits: SearchHit[] = []
-  for (const run of runsOf(lines, options.acrossLines !== false)) {
-    // The run's characters, its lines joined by one space; each unit's line and glyph (none for the joining space).
+/** Lines that read on from one to the next, as one run of characters to search. */
+export interface TextRun {
+  lines: TextLine[]
+  /** The run's characters, its lines joined by one space. */
+  units: string[]
+  /** Each unit's line and glyph (none for the joining space). */
+  where: Array<[number, number] | null>
+}
+
+export function textRuns(lines: TextLine[], acrossLines = true): TextRun[] {
+  return runsOf(lines, acrossLines).map((run) => {
     const units: string[] = []
-    const where: Array<[number, number] | null> = []
+    const where: TextRun['where'] = []
     run.forEach((line, li) => {
       const before = units[units.length - 1]
       const first = line.glyphs[0]?.c
@@ -244,18 +268,32 @@ export function searchLines(lines: TextLine[], needle: string, pageIndex: number
         where.push([li, gi])
       })
     })
-    for (const [a, b] of matchUnits(units, needle, options)) {
-      // One rectangle per line the match touches.
-      const boxes = new Map<number, [number, number, number, number]>()
-      for (let k = Math.min(a, b); k <= Math.max(a, b); k++) {
-        const at = where[k]
-        if (!at) continue
-        const g = run[at[0]]!.glyphs[at[1]]!.box
-        const box = boxes.get(at[0])
-        boxes.set(at[0], box ? [Math.min(box[0], g[0]), Math.min(box[1], g[1]), Math.max(box[2], g[2]), Math.max(box[3], g[3])] : [g[0], g[1], g[2], g[3]])
-      }
-      if (!boxes.size) continue
-      hits.push({ page: pageIndex, boxes: [...boxes.entries()].sort((x, y) => x[0] - y[0]).map(([, box]) => box) })
+    return { lines: run, units, where }
+  })
+}
+
+/** One rectangle per line that units `a` to `b` of a run touch, in line order. */
+export function runBoxes(run: TextRun, a: number, b: number): SearchHit['boxes'] {
+  const boxes = new Map<number, [number, number, number, number]>()
+  for (let k = Math.min(a, b); k <= Math.max(a, b); k++) {
+    const at = run.where[k]
+    if (!at) continue
+    const g = run.lines[at[0]]!.glyphs[at[1]]!.box
+    const box = boxes.get(at[0])
+    boxes.set(at[0], box ? [Math.min(box[0], g[0]), Math.min(box[1], g[1]), Math.max(box[2], g[2]), Math.max(box[3], g[3])] : [g[0], g[1], g[2], g[3]])
+  }
+  return [...boxes.entries()].sort((x, y) => x[0] - y[0]).map(([, box]) => box)
+}
+
+/** Finds a phrase in one page's already-extracted lines; a match may wrap onto the next line. */
+export function searchLines(lines: TextLine[], needle: string, pageIndex: number, limit = 500, options: SearchOptions = {}): SearchHit[] {
+  if (!foldString(needle, options.matchCase).trim()) return []
+  const hits: SearchHit[] = []
+  for (const run of textRuns(lines, options.acrossLines !== false)) {
+    for (const [a, b] of matchUnits(run.units, needle, options)) {
+      const boxes = runBoxes(run, a, b)
+      if (!boxes.length) continue
+      hits.push({ page: pageIndex, boxes })
       if (hits.length >= limit) return hits
     }
   }

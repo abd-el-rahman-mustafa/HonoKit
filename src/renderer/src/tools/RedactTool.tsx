@@ -1,13 +1,13 @@
 import { Search, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { apply, confirmAction, updateView, useStore, useT, type DocView } from '../store'
+import { apply, confirmAction, tc, updateView, useStore, useT, type DocView } from '../store'
 import { Button, Check, Field, Section, Segmented } from '../components/ui'
 import { ToolFooter } from './common'
 import type { Key } from '../i18n'
+import type { RedactSearch } from '@shared/ipc'
 
 type Pattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'
 const PATTERNS: Pattern[] = ['email', 'phone', 'emiratesId', 'iban', 'card', 'date']
-type Hit = { page: number; boxes: Array<[number, number, number, number]>; text: string; context: string }
 const FILLS = ['#000000', '#4b5563', '#ffffff']
 
 /**
@@ -37,7 +37,8 @@ export function RedactTool({ view }: { view: DocView }) {
   const [words, setWords] = useState('')
   const [whole, setWhole] = useState(true)
   const [patterns, setPatterns] = useState<Pattern[]>([])
-  const [hits, setHits] = useState<Hit[] | null>(null)
+  const [found, setFound] = useState<RedactSearch | null>(null)
+  const hits = found?.hits
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [fill, setFill] = useState('#000000')
   const [label, setLabel] = useState('')
@@ -48,15 +49,15 @@ export function RedactTool({ view }: { view: DocView }) {
   const find = async (): Promise<void> => {
     const r = await window.api.redactFind(id, { words: words.split(/\r?\n/).map((w) => w.trim()).filter(Boolean), patterns, wholeWords: whole })
     if (!r.ok) return
-    setHits(r.value)
-    setChecked(new Set(r.value.map((_, i) => i)))
+    setFound(r.value)
+    setChecked(new Set(r.value.hits.map((_, i) => i)))
   }
   const markChecked = async (): Promise<void> => {
     if (!hits) return
     const chosen = hits.filter((_, i) => checked.has(i))
     if (chosen.length === 0) return
-    await apply(id, { op: 'redactMark', author: author || undefined, marks: chosen.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box }))) }, t('redact.marking'))
-    setHits(null)
+    await apply(id, { op: 'redactMark', author: author || undefined, marks: chosen.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box, fit: true }))) }, t('redact.marking'))
+    setFound(null)
   }
   const applyAll = async (): Promise<void> => {
     // A signed file is rewritten in full, which breaks its signatures: say so first, as Acrobat does.
@@ -103,7 +104,7 @@ export function RedactTool({ view }: { view: DocView }) {
         <Button icon={<Search size={15} />} disabled={!words.trim() && patterns.length === 0} onClick={() => void find()} className="self-start">
           {t('redact.search')}
         </Button>
-        {hits && (
+        {found && hits && (
           <div className="flex flex-col gap-2" data-redact-results="">
             <div className="flex items-center gap-2 text-[12px]">
               <span className="font-medium">{hits.length ? t('redact.found', { count: hits.length }) : t('redact.noneFound')}</span>
@@ -113,6 +114,16 @@ export function RedactTool({ view }: { view: DocView }) {
                 </button>
               )}
             </div>
+            {found.inside > 0 && (
+              <p className="text-[12px] leading-snug text-warn" data-redact-inside={found.inside}>
+                {tc('redact.inside', found.inside)}
+              </p>
+            )}
+            {found.noText > 0 && (
+              <p className="text-[12px] leading-snug text-warn" data-redact-no-text={found.noText}>
+                {tc('redact.noText', found.noText)}
+              </p>
+            )}
             {hits.length > 0 && (
               <div className="flex max-h-56 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
                 {hits.map((h, i) => (

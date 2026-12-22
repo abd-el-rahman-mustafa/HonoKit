@@ -39,7 +39,7 @@ describe('redaction', () => {
     lines.forEach((l, i) => page.drawText(l, { x: 30, y: 250 - i * 30, size: 12, font }))
     const doc = openPdf(new Uint8Array(await pdf.save()))
     try {
-      const found = findToRedact(doc, { words: [], patterns: ['email'], wholeWords: true }).map((h) => h.text)
+      const found = findToRedact(doc, { words: [], patterns: ['email'], wholeWords: true }).hits.map((h) => h.text)
       expect(found).toEqual(["o'brien@example.com", "john'@example.org", 'sara@example.net', 'd’souza@example.ae'])
     } finally {
       free(doc)
@@ -49,7 +49,7 @@ describe('redaction', () => {
   it('finds words and every pattern, and skips numbers that are not card numbers', async () => {
     const doc = openPdf(await sample())
     try {
-      const found = (patterns: Parameters<typeof findToRedact>[1]['patterns'], words: string[] = []) => findToRedact(doc, { words, patterns, wholeWords: true }).map((h) => h.text)
+      const found = (patterns: Parameters<typeof findToRedact>[1]['patterns'], words: string[] = []) => findToRedact(doc, { words, patterns, wholeWords: true }).hits.map((h) => h.text)
       expect(found(['email'])).toEqual(['ahmed.ali@example.ae'])
       expect(found(['phone'])).toEqual(['+971 50 123 4567'])
       expect(found(['emiratesId'])).toEqual(['784-1990-1234567-1'])
@@ -58,8 +58,8 @@ describe('redaction', () => {
       expect(found(['date'])).toEqual(['30/09/2026'])
       expect(found([], ['secret'])).toEqual(['Secret'])
       // Whole words only: "Secret" is not found inside "Secretary"-like text unless asked.
-      expect(findToRedact(doc, { words: ['ecre'], patterns: [], wholeWords: true })).toHaveLength(0)
-      expect(findToRedact(doc, { words: ['ecre'], patterns: [], wholeWords: false })).toHaveLength(1)
+      expect(findToRedact(doc, { words: ['ecre'], patterns: [], wholeWords: true }).hits).toHaveLength(0)
+      expect(findToRedact(doc, { words: ['ecre'], patterns: [], wholeWords: false }).hits).toHaveLength(1)
     } finally {
       free(doc)
     }
@@ -74,7 +74,7 @@ describe('redaction', () => {
     const { bytes } = await applyOperation(await sample(), { op: 'addText', page: 0, x: 40, y: 100, text: lines.join('\n'), size: 10 })
     const doc = openPdf(bytes)
     try {
-      const found = findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).map((h) => h.text)
+      const found = findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).hits.map((h) => h.text)
       expect(found).toEqual(['+971 50 123 4567', '+33 1 23 45 67 89'])
     } finally {
       free(doc)
@@ -87,7 +87,7 @@ describe('redaction', () => {
     const { bytes } = await applyOperation(await sample(), { op: 'addText', page: 0, x: 40, y: 100, text: lines.join('\n'), size: 10 })
     const doc = openPdf(bytes)
     try {
-      const found = findToRedact(doc, { words: [], patterns: ['card'], wholeWords: true }).map((h) => h.text)
+      const found = findToRedact(doc, { words: [], patterns: ['card'], wholeWords: true }).hits.map((h) => h.text)
       expect(found).toEqual(['4111 1111 1111 1111', '4111 1111 1111 1111', '4111 1111 1111 1111', '4111 1111 1111 1111', '4111 1111 1111 1111', '3782-822463-10005'])
     } finally {
       free(doc)
@@ -98,7 +98,7 @@ describe('redaction', () => {
     const { bytes } = await applyOperation(await sample(), { op: 'addText', page: 0, x: 400, y: 380, text: 'الهاتف ٠٥٠١٢٣٤٥٦٧', size: 14 })
     const doc = openPdf(bytes)
     try {
-      expect(findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).some((h) => /[٠-٩]/.test(h.text))).toBe(true)
+      expect(findToRedact(doc, { words: [], patterns: ['phone'], wholeWords: true }).hits.some((h) => /[٠-٩]/.test(h.text))).toBe(true)
     } finally {
       free(doc)
     }
@@ -107,7 +107,7 @@ describe('redaction', () => {
   it('marks, then removes the text for good, draws the label, and checks nothing is left', async () => {
     const src = await sample()
     const doc = openPdf(src)
-    const hits = findToRedact(doc, { words: ['Secret'], patterns: ['email', 'emiratesId'], wholeWords: true })
+    const hits = findToRedact(doc, { words: ['Secret'], patterns: ['email', 'emiratesId'], wholeWords: true }).hits
     free(doc)
     const marked = await applyOperation(src, { op: 'redactMark', marks: hits.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box }))) })
     const check = openPdf(marked.bytes)

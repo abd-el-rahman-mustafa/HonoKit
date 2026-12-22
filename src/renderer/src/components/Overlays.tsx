@@ -12,7 +12,7 @@ import { PrintDialog, SavePagesDialog } from './PrintDialog'
 import { PagesDialog } from './PagesDialog'
 import { Button, Check, Field, Segmented, Select, Spinner, Switch, TextInput } from './ui'
 
-export function Modal({ title, onClose, children, width = 420 }: { title: string; onClose: () => void; children: ReactNode; width?: number }) {
+export function Modal({ title, onClose, children, width = 420, stay = false }: { title: string; onClose: () => void; children: ReactNode; width?: number; /** A click beside the dialog does not close it. */ stay?: boolean }) {
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose()
@@ -21,7 +21,7 @@ export function Modal({ title, onClose, children, width = 420 }: { title: string
     return () => window.removeEventListener('keydown', key)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onMouseDown={(e) => !stay && e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label={title} className="flex max-h-full flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl" style={{ width }}>
         <header className="flex items-center justify-between border-b border-line px-5 py-3">
           <h2 className="text-[15px] font-semibold">{title}</h2>
@@ -518,9 +518,28 @@ function ConfirmDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'confirm' }
     <Modal title={dialog.title} onClose={() => dialog.resolve(false)}>
       <p className="text-[13px] leading-relaxed">{dialog.message}</p>
       <div className="flex justify-end gap-2">
-        <Button onClick={() => dialog.resolve(false)}>{t('cancel')}</Button>
-        <Button variant={dialog.danger ? 'danger' : 'primary'} autoFocus onClick={() => dialog.resolve(true)} data-confirm="">
+        <Button autoFocus={!!dialog.back} onClick={() => dialog.resolve(false)}>
+          {dialog.back ?? t('cancel')}
+        </Button>
+        <Button variant={dialog.danger ? 'danger' : 'primary'} autoFocus={!dialog.back} onClick={() => dialog.resolve(true)} data-confirm="">
           {dialog.action}
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
+/** A message that must be read: a click beside it does not close it. */
+function NoticeDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'notice' }> }) {
+  const t = useT()
+  return (
+    <Modal title={dialog.title} onClose={dialog.close} stay>
+      <p className="text-[13px] leading-relaxed" role="alert">
+        {dialog.message}
+      </p>
+      <div className="flex justify-end">
+        <Button variant="primary" autoFocus onClick={dialog.close}>
+          {t('close')}
         </Button>
       </div>
     </Modal>
@@ -652,6 +671,7 @@ export function Dialogs() {
   if (dialog.kind === 'savePages') return <SavePagesDialog docId={dialog.docId} {...(dialog.pages ? { pages: dialog.pages } : {})} />
   if (dialog.kind === 'pages') return <PagesDialog key={`${dialog.action}-${dialog.pages.join()}`} dialog={dialog} />
   if (dialog.kind === 'confirm') return <ConfirmDialog dialog={dialog} />
+  if (dialog.kind === 'notice') return <NoticeDialog dialog={dialog} />
   if (dialog.kind === 'link') return <LinkDialog key={dialog.link.url} dialog={dialog} />
   if (dialog.kind === 'unsaved') return <UnsavedDialog key={dialog.docIds.join()} dialog={dialog} />
   return null

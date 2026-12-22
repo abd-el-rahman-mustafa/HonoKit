@@ -744,7 +744,14 @@ const en = {
   'redact.confirmSigned': 'This file is digitally signed. Redacting rewrites the whole file, so its signatures will no longer be valid.',
   'note.redacted': '{areas} areas on {pages} pages removed. Checked: no text is left under them.',
   'note.redactedSigned': '{areas} areas on {pages} pages removed. Checked: no text is left under them. The file was rewritten in full, so its digital signatures are no longer valid.',
-  'note.redactLeftover': 'Removed, but {leftover} characters are still found under the marks. Do not share this file; tell us about it.',
+  'note.redactLeftover': 'The marked content was removed, but some text is still in the file under the marks ({leftover} characters). Please do not share this file, and let us know about it.',
+  'redact.leftoverTitle': 'Please do not share this file',
+  'redact.partlyTitle': 'Some letters beside the marks were removed too',
+  'redact.unappliedTitle': 'The redaction marks are not applied',
+  'redact.unappliedMessage': 'The text and pictures under the marks are still in the file. To remove them for good, go back and choose “Apply redactions” in the Redact tool.',
+  'redact.goBack': 'Go back',
+  'redact.saveAnyway': 'Save anyway',
+  'redact.shareAnyway': 'Share anyway',
   'tool.compare': 'Compare',
   'tool.compare.desc': 'Find what changed between two versions of a PDF, or two texts.',
   'act.compare': 'Compare',
@@ -1976,7 +1983,14 @@ const ar: Record<Key, string> = {
   'redact.confirmSigned': 'هذا الملف موقّع رقميًا. التنقيح يعيد كتابة الملف كله، فلن تبقى توقيعاته صالحة.',
   'note.redacted': 'حُذفت {areas} مناطق في {pages} صفحات. تم التحقق: لم يبقَ نص تحتها.',
   'note.redactedSigned': 'حُذفت {areas} مناطق في {pages} صفحات. تم التحقق: لم يبقَ نص تحتها. أُعيدت كتابة الملف كله، فلم تعد توقيعاته الرقمية صالحة.',
-  'note.redactLeftover': 'حُذفت، لكن ما زال {leftover} حرفًا تحت التحديدات. لا تشارك هذا الملف، وأبلغنا بذلك.',
+  'note.redactLeftover': 'حُذف المحتوى المحدد، لكن ما زال بعض النص في الملف تحت التحديدات (عدد الأحرف: {leftover}). يُرجى عدم مشاركة هذا الملف، وإبلاغنا بذلك.',
+  'redact.leftoverTitle': 'يُرجى عدم مشاركة هذا الملف',
+  'redact.partlyTitle': 'حُذفت أيضًا أحرف بجوار التحديدات',
+  'redact.unappliedTitle': 'لم تُطبَّق تحديدات التنقيح',
+  'redact.unappliedMessage': 'ما زالت النصوص والصور التي تحت التحديدات موجودة في الملف. لحذفها نهائيًا، ارجع واختر «تطبيق التنقيح» في أداة التنقيح.',
+  'redact.goBack': 'رجوع',
+  'redact.saveAnyway': 'حفظ على أي حال',
+  'redact.shareAnyway': 'مشاركة على أي حال',
   'tool.compare': 'مقارنة',
   'tool.compare.desc': 'اعرف ما تغيّر بين نسختين من ملف PDF أو بين نصّين.',
   'act.compare': 'قارن',
@@ -2490,7 +2504,10 @@ const enCounts = {
   'pagesMenu.savePdf': { one: 'Save page as PDF…', other: 'Save {count} pages as PDF…' },
   'pagesMenu.print': { one: 'Print page…', other: 'Print {count} pages…' },
   'pagesMenu.delete': { one: 'Delete page…', other: 'Delete {count} pages…' },
-  'pagesMenu.deleteNow': { one: 'Delete page', other: 'Delete {count} pages' }
+  'pagesMenu.deleteNow': { one: 'Delete page', other: 'Delete {count} pages' },
+  'redact.inside': { one: '1 more match is inside a longer word. To see it, turn off “Whole words only” and search again.', other: '{count} more matches are inside longer words. To see them, turn off “Whole words only” and search again.' },
+  'redact.partly': { one: '1 letter only partly under a mark was removed as well. Please check the page; you can undo until you save.', other: '{count} letters only partly under the marks were removed as well. Please check the pages; you can undo until you save.' },
+  'redact.noText': { one: '1 page has no text to search, such as a scan. Please use “Recognize text” first, then search again.', other: '{count} pages have no text to search, such as scans. Please use “Recognize text” first, then search again.' }
 } satisfies Record<string, Forms>
 
 export type CountKey = keyof typeof enCounts
@@ -2508,7 +2525,10 @@ const arCounts: Record<CountKey, Forms> = {
   'pagesMenu.savePdf': { one: 'حفظ الصفحة كملف PDF…', two: 'حفظ الصفحتين كملف PDF…', few: 'حفظ {count} صفحات كملف PDF…', other: 'حفظ {count} صفحة كملف PDF…' },
   'pagesMenu.print': { one: 'طباعة الصفحة…', two: 'طباعة الصفحتين…', few: 'طباعة {count} صفحات…', other: 'طباعة {count} صفحة…' },
   'pagesMenu.delete': { one: 'حذف الصفحة…', two: 'حذف الصفحتين…', few: 'حذف {count} صفحات…', other: 'حذف {count} صفحة…' },
-  'pagesMenu.deleteNow': { one: 'حذف الصفحة', two: 'حذف الصفحتين', few: 'حذف {count} صفحات', other: 'حذف {count} صفحة' }
+  'pagesMenu.deleteNow': { one: 'حذف الصفحة', two: 'حذف الصفحتين', few: 'حذف {count} صفحات', other: 'حذف {count} صفحة' },
+  'redact.inside': { one: 'توجد نتيجة أخرى داخل كلمة أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', two: 'توجد نتيجتان أخريان داخل كلمات أطول. لعرضهما، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', few: 'توجد {count} نتائج أخرى داخل كلمات أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.', other: 'توجد {count} نتيجة أخرى داخل كلمات أطول. لعرضها، ألغِ «كلمات كاملة فقط» وابحث مجددًا.' },
+  'redact.partly': { one: 'حُذف أيضًا حرف واحد يقع جزء منه فقط تحت التحديد. يُرجى مراجعة الصفحة؛ يمكنك التراجع حتى تحفظ.', two: 'حُذف أيضًا حرفان يقع جزء منهما فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.', few: 'حُذفت أيضًا {count} أحرف يقع جزء منها فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.', other: 'حُذف أيضًا {count} حرفًا يقع جزء منها فقط تحت التحديدات. يُرجى مراجعة الصفحات؛ يمكنك التراجع حتى تحفظ.' },
+  'redact.noText': { one: 'توجد صفحة بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', two: 'توجد صفحتان بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', few: 'توجد {count} صفحات بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.', other: 'توجد {count} صفحة بلا نص يمكن البحث فيه، كالصفحات الممسوحة ضوئيًا. يُرجى استخدام «التعرف على النص» أولًا، ثم البحث مجددًا.' }
 }
 
 const countDictionaries: Record<Language, Record<CountKey, Forms>> = { en: enCounts, ar: arCounts }

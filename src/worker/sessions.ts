@@ -9,7 +9,7 @@ import { exportOffice, type OfficeFormat } from '@engine/office'
 import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@engine/docfonts'
 import { detectFormFields, formFields, xfaKind, type FormField, type NewField } from '@engine/forms'
 import { mayBeSigned, verifySignatures, type SignatureInfo } from '@engine/sign'
-import { findToRedact, redactionMarks, type RedactHit, type RedactPattern } from '@engine/redact'
+import { findToRedact, redactionMarks, type RedactPattern, type RedactSearch } from '@engine/redact'
 import type { ApplyResult, CompareOptions, CompareResult, CompareSide, CompareSource, DocInfo, ImagesToPdfOptions, MarkupInfo, MergeItem, OutlineItem, PageLink, ParagraphInfo, PictureInfo, SearchHit, TextLineInfo } from '@shared/ipc'
 import { pageParagraphs } from '@engine/edit'
 import { styledLines } from '@engine/paragraphs'
@@ -498,7 +498,7 @@ export class Sessions {
 
   // --- redact ---------------------------------------------------------------------
 
-  redactFind(id: string, query: { words: string[]; patterns: RedactPattern[]; wholeWords: boolean }): RedactHit[] {
+  redactFind(id: string, query: { words: string[]; patterns: RedactPattern[]; wholeWords: boolean }): RedactSearch {
     return findToRedact(this.get(id).doc, query)
   }
 
