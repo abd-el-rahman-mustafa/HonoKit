@@ -11,7 +11,8 @@ import { ScanView, SCAN_TOOLS, type ScanGoal } from './components/ScanView'
 import { ContextMenu, menuIsOpen } from './components/ContextMenu'
 import { Home } from './components/Home'
 import { Organizer } from './components/Organizer'
-import { Busy, Dialogs, Toasts, UpdateBanner } from './components/Overlays'
+import { Busy, Dialogs, Toasts } from './components/Overlays'
+import { UpdateBanner } from './components/Updates'
 import { Spinner } from './components/ui'
 import { BatchView } from './components/BatchView'
 import { CompareView } from './components/CompareView'
@@ -21,7 +22,7 @@ import { GlobalBar, pickPictureToPlace, QuickTools, ReadBar, RightRail, TitleBar
 import { PictureViewer } from './components/PictureViewer'
 import { SidePanel } from './components/SidePanels'
 import { Viewer } from './components/Viewer'
-import { activeView, closeDoc, copyDocumentText, deletePagesAsking, goToPage, openAny, openAnyWithPicker, quickTool, redo, save, setDialog, toast, undo, updateView, useStore, useT, type DocView, CONVERTIBLE, createPdfFrom, isImageTool } from './store'
+import { activeView, closeDoc, copyDocumentText, deletePagesAsking, goToPage, openAny, openAnyWithPicker, quickTool, redo, save, setDialog, setIncognito, toast, undo, updateView, useStore, useT, type DocView, CONVERTIBLE, createPdfFrom, isImageTool } from './store'
 import { ToolPanel } from './tools/ToolPanel'
 
 function useThemeAndLanguage(): void {
@@ -57,6 +58,10 @@ function useShortcuts(): void {
         // Open…: PDFs and pictures, each to its viewer (§75).
         e.preventDefault()
         void openAnyWithPicker()
+      } else if (mod && e.shiftKey && k === 'n') {
+        // As every browser's private window.
+        e.preventDefault()
+        void setIncognito(!s.settings?.incognito)
       } else if (view && mod && k === 's') {
         e.preventDefault()
         void save(view.info.id, e.shiftKey)

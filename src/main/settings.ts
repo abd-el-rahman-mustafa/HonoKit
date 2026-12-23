@@ -21,6 +21,18 @@ export const SignatureSchema = z.object({
 /** A folder the person linked (a cloud drive's folder, a network share, any folder). */
 export const PlaceSchema = z.object({ path: z.string().min(1).max(4000), label: z.string().max(120) })
 
+const UpdatedSchema = z.object({
+  version: z.string().max(60),
+  notes: z
+    .array(
+      z.object({
+        version: z.string().max(60),
+        blocks: z.array(z.object({ kind: z.enum(['heading', 'text', 'item']), parts: z.array(z.object({ text: z.string().max(4000), bold: z.boolean().optional() })).max(200) })).max(100)
+      })
+    )
+    .max(20)
+})
+
 const SettingsSchema = z.object({
   language: z.enum(['en', 'ar']).catch('en'),
   theme: z.enum(['system', 'light', 'dark']).catch('system'),
@@ -35,6 +47,8 @@ const SettingsSchema = z.object({
   saveMode: z.enum(['copy', 'replace']).catch('copy'),
   saveFolder: z.string().max(4000).catch(''),
   openFolder: z.string().max(4000).optional().catch(undefined),
+  incognito: z.boolean().catch(false),
+  updated: UpdatedSchema.optional().catch(undefined),
   authorName: z.string().max(120).catch(''),
   places: z.array(PlaceSchema).max(30).catch([]),
   defaultZoom: z.enum(['width', 'page', '100']).catch('width'),
@@ -51,7 +65,7 @@ function defaults(): Settings {
   // Smoke runs sign comments with a made-up name, so screenshots never show this PC's user.
   const author = process.env.POWERPDF_SMOKE ? 'Sam' : userInfo().username
   const language = app.getPreferredSystemLanguages().some((l) => l.toLowerCase().startsWith('ar')) ? 'ar' : 'en'
-  return { language, theme: 'system', checkForUpdates: true, recent: [], recentTab: 'pdf', signatures: [], quickHidden: [], singleKeys: false, saveMode: 'copy', saveFolder: '', authorName: author, places: [], defaultZoom: 'width', spellCheck: true, trustedLinkHosts: [] }
+  return { language, theme: 'system', checkForUpdates: true, recent: [], recentTab: 'pdf', signatures: [], quickHidden: [], singleKeys: false, saveMode: 'copy', saveFolder: '', incognito: false, authorName: author, places: [], defaultZoom: 'width', spellCheck: true, trustedLinkHosts: [] }
 }
 
 let current: Settings | null = null
@@ -75,6 +89,8 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 }
 
 export function addRecent(path: string): Settings {
+  // Incognito (§150): neither HonoKit's list nor Windows' own learns of the file.
+  if (getSettings().incognito) return getSettings()
   // Each kind keeps its own newest twelve (Recent shows PDFs and pictures on separate tabs, §83).
   const recent = withRecent(getSettings().recent, path)
   app.addRecentDocument(path)

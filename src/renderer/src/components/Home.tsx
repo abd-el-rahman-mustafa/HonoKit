@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { ChevronRight, Clock, FileImage, FileInput, Plus, Trash2, FileText, Folder, FolderOpen, FolderPlus, Image as ImageIcon, Search, Settings as SettingsIcon, Upload, X } from 'lucide-react'
+import { ChevronRight, Clock, FileImage, FileInput, Plus, Trash2, FileText, Folder, FolderOpen, FolderPlus, HatGlasses, Image as ImageIcon, Search, Settings as SettingsIcon, Upload, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BRAND } from '@shared/brand'
 import mark from '../../../../build/icon.svg'
@@ -8,8 +8,8 @@ import type { Place } from '@shared/ipc'
 import { fileKind } from '@shared/opening'
 import { recentOfKind, recentRowActions, type RecentKind } from '@shared/recent'
 import { formatBytes } from '../i18n'
-import { changeSettings, newDocument, openAny, openAnyWithPicker, openPictureWithPicker, openTool, openWithPicker, setDialog, setHomeSection, STANDALONE_TOOLS, useStore, useT, type ToolId } from '../store'
-import { Select } from './ui'
+import { changeSettings, newDocument, openAny, openAnyWithPicker, openPictureWithPicker, openTool, openWithPicker, setDialog, setHomeSection, setIncognito, STANDALONE_TOOLS, useStore, useT, type ToolId } from '../store'
+import { Button, Select } from './ui'
 import { HUB_LABEL, HUBS, TOOLS, type Hub } from '../tools/catalogue'
 import { PlaceIcon, placeLabel } from './Overlays'
 
@@ -190,6 +190,7 @@ function RecentTable() {
   const recent = useStore((s) => s.settings?.recent ?? [])
   const tab = useStore((s) => s.settings?.recentTab ?? 'pdf')
   const language = useStore((s) => s.settings?.language ?? 'en')
+  const incognito = useStore((s) => s.settings?.incognito ?? false)
   const [info, setInfo] = useState<Record<string, { size: number | null; modified: number | null }>>({})
   useEffect(() => {
     if (!recent.length) return
@@ -214,6 +215,18 @@ function RecentTable() {
           </button>
         )}
       </div>
+      {incognito && (
+        <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface-2 px-4 py-3" data-incognito-note="">
+          <HatGlasses size={22} className="shrink-0 text-muted" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-[13px] font-semibold">{t('incognito.isOn')}</span>
+            <span className="text-[12px] leading-snug text-muted">{t(recent.length ? 'incognito.listNote' : 'incognito.emptyNote')}</span>
+          </span>
+          <Button className="shrink-0" onClick={() => void setIncognito(false)}>
+            {t('incognito.off')}
+          </Button>
+        </div>
+      )}
       <RecentTabs tab={tab} counts={{ pdf: recentOfKind(recent, 'pdf').length, image: recentOfKind(recent, 'image').length }} />
       {shown.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-line bg-surface px-4 py-7 text-center" role="tabpanel" id="recent-panel" aria-labelledby={`recent-tab-${tab}`} data-recent-empty="">

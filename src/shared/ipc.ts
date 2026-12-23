@@ -2,6 +2,7 @@ import type { Animate, Destination, Detect, DetectedRegion, ImageFileInfo, Image
 import type { OpInput } from './ops'
 import type { OpenRequest } from './opening'
 import type { RecentKind } from './recent'
+import type { VersionNotes } from './releaseNotes'
 
 /**
  * The contract between the interface and the rest of the application.
@@ -356,6 +357,10 @@ export interface Settings {
   saveFolder: string
   /** The folder the Open window last used (§142). */
   openFolder?: string
+  /** While on, nothing about the files used is kept: no recent files, folders or digital ID path (§150). */
+  incognito: boolean
+  /** The update downloaded last, with its notes: shown once when that version first starts (§150). */
+  updated?: { version: string; notes: VersionNotes[] }
   /** The name written on comments and marks (Acrobat's Identity); '' = the Windows user name. */
   authorName: string
   /** Folders the person linked: a cloud drive's synced folder, a network share, any folder. */
@@ -377,14 +382,24 @@ export interface Place {
   detected: boolean
 }
 
+/** A newer version: what it brings, and its download's size in bytes when known. */
+export interface AvailableUpdate {
+  version: string
+  /** False for a portable copy, a .deb and a Mac: those open the download page instead. */
+  canInstall: boolean
+  notes: VersionNotes[]
+  size?: number
+}
+
 export type UpdateState =
   | { state: 'idle' }
   | { state: 'checking' }
-  | { state: 'none'; version: string }
-  | { state: 'available'; version: string; canInstall: boolean }
-  | { state: 'downloading'; percent: number; version: string }
-  | { state: 'ready'; version: string }
-  | { state: 'error'; message: string }
+  | { state: 'none'; checkedAt: number }
+  | ({ state: 'available' } & AvailableUpdate)
+  | ({ state: 'downloading'; percent: number; transferred: number; total: number } & AvailableUpdate)
+  | ({ state: 'ready' } & AvailableUpdate)
+  /** `version`: the version whose download stopped. */
+  | { state: 'error'; during: 'check' | 'download'; offline: boolean; message: string; version?: string }
   | { state: 'disabled' }
 
 export interface Progress {
@@ -607,7 +622,7 @@ export interface PowerApi {
 
   // settings, updates, lifecycle
   getSettings(): Promise<Settings>
-  setSettings(patch: Partial<Omit<Settings, 'recent'>>): Promise<Settings>
+  setSettings(patch: Partial<Omit<Settings, 'recent' | 'updated'>>): Promise<Settings>
   /** Forgets one recent file, every recent file of a kind (Clear on that tab), or all. */
   forgetRecent(path?: string, kind?: RecentKind): Promise<Settings>
   /** Storage places: cloud drives' folders on this PC, the usual folders, and linked folders. */
@@ -622,6 +637,10 @@ export interface PowerApi {
   onConfirmQuit(listener: () => void): () => void
   checkForUpdates(): Promise<void>
   downloadUpdate(): Promise<void>
+  /** Stops a running download; the update stays on offer. */
+  cancelUpdate(): Promise<void>
+  /** "HonoKit was updated" has been seen: it is not shown again. */
+  updateSeen(): Promise<Settings>
   installUpdate(): Promise<void>
   /** Tells the main process how many documents have unsaved changes, and how to ask about them. */
   setUnsaved(count: number, prompt: { title: string; message: string; discard: string; cancel: string }): void

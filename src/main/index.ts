@@ -11,7 +11,7 @@ import { openRequests, PICTURE_EXTENSIONS, sortPictures, type OpenRequest } from
 import { AnimateSchema, DestinationSchema, DetectSchema, ImageJobSchema, OutputSchema, type Destination, type ImageRunResult } from '@shared/imageOps'
 import { addRecent, forgetRecent, getSettings, MAX_SIGNATURES, PlaceSchema, SignatureSchema, updateSettings } from './settings'
 import { detectedPlaces, exists, listFolder } from './places'
-import { pickOpen } from './opendialog'
+import { forgetUnwrittenFolder, pickOpen, pickSave } from './opendialog'
 import { carryOverPreviousData } from './previous'
 import { CONVERTIBLE, fileToPdf, officeApps, type Method } from './create'
 import { cleanShareFolder, copyFileToClipboard, emailWithAttachment, ensureShareFolder, mailApp, showShareSheet } from './share'
@@ -91,7 +91,14 @@ const worker = new WorkerClient(
   (p: Progress | null) => send(IPC.progress, p),
   () => send(IPC.engine, 'restarted')
 )
-const updater = new Updater((s: UpdateState) => send(IPC.update, s))
+const updater = new Updater(
+  (s: UpdateState) => {
+    send(IPC.update, s)
+    // The download shows on the taskbar button too; -1 takes the bar away.
+    if (window && !window.isDestroyed()) window.setProgressBar(s.state === 'downloading' ? s.percent / 100 : -1)
+  },
+  ({ version, notes }) => updateSettings({ updated: { version, notes } })
+)
 
 // --- files the operating system hands us -----------------------------------------
 
@@ -455,7 +462,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
       exportTargets.add(path)
       return path
     }
-    const r = await dialog.showSaveDialog(window!, { defaultPath: `${base}.${ext}`, filters: [{ name: names[ext], extensions: [ext] }] })
+    const r = await pickSave(window!, { defaultPath: `${base}.${ext}`, filters: [{ name: names[ext], extensions: [ext] }] })
     if (r.canceled || !r.filePath) return null
     const path = extname(r.filePath).toLowerCase() === `.${ext}` ? r.filePath : `${r.filePath}.${ext}`
     exportTargets.add(path)
@@ -526,12 +533,12 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
   pickDigitalId: async () => {
     const r = await pickOpen(window!, { properties: ['openFile'], filters: [{ name: 'Digital ID', extensions: ['pfx', 'p12'] }] })
     const path = r.canceled ? undefined : r.filePaths[0]
-    if (path) updateSettings({ digitalId: path })
+    if (path && !getSettings().incognito) updateSettings({ digitalId: path })
     return path ?? null
   },
   createDigitalId: async (details) => {
     const d = z.object({ name: z.string().min(1).max(200), email: z.string().max(200), organisation: z.string().max(200), password: z.string().min(8).max(200) }).parse(details)
-    const r = smokeFolder ? { canceled: false, filePath: join(smokeFolder, 'smoke-id.pfx') } : await dialog.showSaveDialog(window!, { defaultPath: join(app.getPath('documents'), `${d.name.replace(/[\\/:*?"<>|]/g, '')}.pfx`), filters: [{ name: 'Digital ID', extensions: ['pfx'] }] })
+    const r = smokeFolder ? { canceled: false, filePath: join(smokeFolder, 'smoke-id.pfx') } : await pickSave(window!, { defaultPath: join(app.getPath('documents'), `${d.name.replace(/[\\/:*?"<>|]/g, '')}.pfx`), filters: [{ name: 'Digital ID', extensions: ['pfx'] }] })
     if (r.canceled || !r.filePath) return null
     const { createDigitalId } = await import('@engine/sign')
     const bytes = createDigitalId(d.name, d.email, d.organisation, d.password)
@@ -539,7 +546,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     // link planted at the chosen name is replaced, never written through (§82).
     const { writeStaged } = await import('../worker/staging')
     await writeStaged(r.filePath, bytes)
-    updateSettings({ digitalId: r.filePath })
+    if (!getSettings().incognito) updateSettings({ digitalId: r.filePath })
     return r.filePath
   },
   formFields: (docId, page) => worker.call('formFields', id.parse(docId), page === undefined ? undefined : z.number().int().min(0).parse(page)),
@@ -665,7 +672,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
   },
   pickSavePath: async (suggested) => {
     const name = z.string().max(250).parse(suggested)
-    const r = await dialog.showSaveDialog(window!, { defaultPath: name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] })
+    const r = await pickSave(window!, { defaultPath: name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] })
     if (r.canceled || !r.filePath) return null
     return extname(r.filePath).toLowerCase() === '.pdf' ? r.filePath : `${r.filePath}.pdf`
   },
@@ -711,6 +718,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
         signatures: z.array(SignatureSchema).max(MAX_SIGNATURES),
         quickHidden: z.array(z.string().max(20)).max(20),
         singleKeys: z.boolean(),
+        incognito: z.boolean(),
         saveMode: z.enum(['copy', 'replace']),
         saveFolder: z.string().max(4000).refine((p) => p === '' || isAbsolute(p), 'not an absolute folder'),
         authorName: z.string().max(120),
@@ -722,9 +730,10 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
       })
       .partial()
       .parse(patch)
-    const before = getSettings().checkForUpdates
+    const before = getSettings()
     const next: Settings = updateSettings(p)
-    if (next.checkForUpdates !== before) updater.schedule(BRAND.online && next.checkForUpdates)
+    if (next.incognito !== before.incognito) forgetUnwrittenFolder()
+    if (next.checkForUpdates !== before.checkForUpdates) updater.schedule(BRAND.online && next.checkForUpdates)
     return next
   },
   forgetRecent: (path, kind) => forgetRecent(z.string().optional().parse(path), z.enum(['pdf', 'image']).optional().parse(kind)),
@@ -751,6 +760,8 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
   },
   checkForUpdates: async () => (BRAND.online ? updater.check() : undefined),
   downloadUpdate: async () => (BRAND.online ? updater.download() : undefined),
+  cancelUpdate: () => updater.cancelDownload(),
+  updateSeen: () => updateSettings({ updated: undefined }),
   installUpdate: () => {
     // Installing quits the app: unsaved work is not thrown away without a word (§106).
     const ask = (prompt: UnsavedState['prompt']): boolean => {

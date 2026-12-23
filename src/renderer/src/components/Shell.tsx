@@ -11,6 +11,7 @@ import {
   FileImage,
   FileText,
   GalleryVerticalEnd,
+  HatGlasses,
   Highlighter,
   House,
   ImagePlus,
@@ -56,6 +57,7 @@ import {
   runSearch,
   save,
   setDialog,
+  setIncognito,
   stepSearch,
   toggleSide,
   undo,
@@ -118,6 +120,7 @@ function MenuItem({ label, shortcut, onClick, disabled }: { label: string; short
 /** Acrobat's ≡ Menu: the file commands and settings. */
 function AppMenu({ view }: { view: DocView | null }) {
   const t = useT()
+  const incognito = useStore((s) => s.settings?.incognito ?? false)
   const [open, setOpen] = useState(false)
   const ref = useOutside(open, () => setOpen(false))
   const run = (fn: () => void) => () => {
@@ -148,6 +151,7 @@ function AppMenu({ view }: { view: DocView | null }) {
             })}
           />
           <MenuItem label={t('keyboardShortcuts')} shortcut="?" onClick={run(() => setDialog({ kind: 'shortcuts' }))} />
+          <MenuItem label={t(incognito ? 'incognito.turnOff' : 'incognito.turnOn')} shortcut="Ctrl+Shift+N" onClick={run(() => void setIncognito(!incognito))} />
           <MenuItem label={t('settings')} onClick={run(() => setDialog({ kind: 'settings' }))} />
         </div>
       )}
@@ -163,6 +167,7 @@ export function TitleBar({ view }: { view: DocView | null }) {
   const pictures = useStore((s) => s.pictures)
   const active = useStore((s) => s.active)
   const jobs = useStore((s) => s.jobs)
+  const incognito = useStore((s) => s.settings?.incognito ?? false)
   return (
     <div className="@container flex h-10 shrink-0 items-center gap-1 bg-bg px-2" data-title-bar="">
       <AppMenu view={view} />
@@ -216,6 +221,18 @@ export function TitleBar({ view }: { view: DocView | null }) {
           {t('open')}
         </button>
       </div>
+      <button
+        type="button"
+        title={`${t(incognito ? 'incognito.turnOff' : 'incognito.turnOn')} (Ctrl+Shift+N)`}
+        aria-label={t('incognito')}
+        aria-pressed={incognito}
+        onClick={() => void setIncognito(!incognito)}
+        data-incognito={incognito ? 'on' : 'off'}
+        className={clsx('flex h-8 shrink-0 items-center justify-center gap-1.5', incognito ? 'rounded-full bg-ink px-3 text-[12px] font-medium text-bg hover:opacity-90' : 'w-8 rounded-md hover:bg-surface')}
+      >
+        <HatGlasses size={16} />
+        {incognito && <span className="@max-[760px]:hidden">{t('incognito')}</span>}
+      </button>
       <button type="button" title={t('settings')} aria-label={t('settings')} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-surface" onClick={() => setDialog({ kind: 'settings' })}>
         <SettingsIcon size={16} />
       </button>

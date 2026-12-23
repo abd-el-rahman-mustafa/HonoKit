@@ -299,14 +299,18 @@ const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 describe.skipIf(!existsSync(EDGE))('a page printed by a browser', () => {
   let folder = ''
   let bytes = new Uint8Array()
-  beforeAll(() => {
+  beforeAll(async () => {
     // No window: its own temporary profile, away from the person's browser.
     folder = mkdtempSync(join(tmpdir(), 'numbers-'))
     const lines = [...NUMBERS, '٢٥٪', '+٩٧١٥٠١٢٣٤٥٦٧', '٧٨٤-١٩٨٠-١٢٣٤٥٦٧-١', '050 765 4321', '+971 50 765 4321']
     const html = lines.map((n) => `<p>هاتف ${n} مكتب</p>`).join('') + '<p dir="ltr">Phone ٠٥٥ ١٢٣ ٤٥٦٧ office</p><p dir="ltr">۰۵۶ ۱۲۳ ۴۵۶۷</p>'
     writeFileSync(join(folder, 'page.html'), `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body style="font:18px Arial">${html}</body></html>`)
     execFileSync(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${join(folder, 'profile')}`, '--no-pdf-header-footer', `--print-to-pdf=${join(folder, 'page.pdf')}`, pathToFileURL(join(folder, 'page.html')).href], { stdio: 'ignore', timeout: 50_000, windowsHide: true })
-    bytes = new Uint8Array(readFileSync(join(folder, 'page.pdf')))
+    // Edge's launcher can return before the browser has written the page: wait for a complete file.
+    const pdf = join(folder, 'page.pdf')
+    const complete = (): boolean => existsSync(pdf) && readFileSync(pdf).subarray(-32).includes('%%EOF')
+    for (let i = 0; i < 150 && !complete(); i++) await new Promise((r) => setTimeout(r, 200))
+    bytes = new Uint8Array(readFileSync(pdf))
   })
   afterAll(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
 

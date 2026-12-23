@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { Bug, CheckCircle2, Cloud, CodeXml, Download, FileText, FileWarning, FolderOpen, FolderPlus, HardDrive, Save, Globe, Info, Keyboard, Monitor, Moon, Palette, RefreshCw, Scale, ShieldCheck, Sun, X, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAND, problemReportUrl } from '@shared/brand'
-import { changeSettings, closeDoc, dismissToast, save, saveWillCopy, setDialog, stopBusy, stopJob, t, useStore, useT, type Dialog } from '../store'
+import { changeSettings, closeDoc, dismissToast, save, saveWillCopy, setDialog, setIncognito, stopBusy, stopJob, t, useStore, useT, type Dialog } from '../store'
 import type { Place } from '@shared/ipc'
 import type { Key } from '../i18n'
 import { Logo } from './Home'
@@ -10,6 +10,7 @@ import { SignatureDialog } from './SignatureDialog'
 import { CertSignDialog } from './CertSignDialog'
 import { PrintDialog, SavePagesDialog } from './PrintDialog'
 import { PagesDialog } from './PagesDialog'
+import { UpdatePanel, WhatsNewDialog } from './Updates'
 import { Button, Check, Field, Segmented, Select, Spinner, Switch, TextInput } from './ui'
 
 export function Modal({ title, onClose, children, width = 420, stay = false }: { title: string; onClose: () => void; children: ReactNode; width?: number; /** A click beside the dialog does not close it. */ stay?: boolean }) {
@@ -69,56 +70,6 @@ function PasswordDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'password'
   )
 }
 
-function UpdateLine() {
-  const t = useT()
-  const update = useStore((s) => s.update)
-  const text = (() => {
-    switch (update.state) {
-      case 'checking':
-        return t('update.checking')
-      case 'none':
-        return t('update.none')
-      case 'available':
-        return t('update.available', { version: update.version })
-      case 'downloading':
-        return t('update.downloading', { version: update.version, percent: update.percent })
-      case 'ready':
-        return t('update.ready', { version: update.version })
-      case 'error':
-        return t('update.error', { message: update.message })
-      case 'disabled':
-        return t('update.disabled')
-      default:
-        return ''
-    }
-  })()
-  return (
-    <div className="flex flex-col gap-2">
-      {text && <p className={clsx('text-[12px]', update.state === 'error' ? 'text-danger' : 'text-muted')}>{text}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button onClick={() => void window.api.checkForUpdates()} disabled={update.state === 'checking' || update.state === 'downloading'}>
-          {t('checkNow')}
-        </Button>
-        {update.state === 'available' &&
-          (update.canInstall ? (
-            <Button variant="primary" onClick={() => void window.api.downloadUpdate()}>
-              {t('download')}
-            </Button>
-          ) : (
-            <Button variant="primary" onClick={() => void window.api.openExternal(BRAND.releasesUrl)}>
-              {t('openReleases')}
-            </Button>
-          ))}
-        {update.state === 'ready' && (
-          <Button variant="primary" onClick={() => void window.api.installUpdate()}>
-            {t('restartNow')}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
-
 type SettingsPage = 'general' | 'appearance' | 'saving' | 'places' | 'keyboard' | 'updates' | 'about'
 
 /** A mini picture of the app in a theme, for the theme cards. */
@@ -138,7 +89,8 @@ function ThemePreview({ theme }: { theme: 'light' | 'dark' | 'system' }) {
 
 /** A group of rows in a rounded card, as Windows 11 Settings and Acrobat's preferences show them. */
 function Card({ children }: { children: ReactNode }) {
-  return <div className="flex flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">{children}</div>
+  // shrink-0: in a page longer than the window the cards scroll, they are not squeezed and cut.
+  return <div className="flex shrink-0 flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">{children}</div>
 }
 function Row({ children }: { children: ReactNode }) {
   return <div className="px-4 py-3.5">{children}</div>
@@ -372,6 +324,11 @@ function SettingsDialog({ start }: { start?: SettingsPage }) {
                 <p className="text-[12px] leading-relaxed text-muted">{t('settings.languageHint')}</p>
                 <Card>
                   <Row>
+                    <Switch checked={settings.incognito} onChange={(on) => void setIncognito(on)} label={t('incognito')} hint={`${t('incognito.hint', { app: BRAND.name })} ${t('incognito.limits', { app: BRAND.name })}`} />
+                  </Row>
+                </Card>
+                <Card>
+                  <Row>
                     <Field label={t('settings.yourName')} hint={t('settings.yourNameHint')}>
                       <NameField value={settings.authorName} onSave={(authorName) => void changeSettings({ authorName })} />
                     </Field>
@@ -453,14 +410,14 @@ function SettingsDialog({ start }: { start?: SettingsPage }) {
               </>
             )}
             {page === 'updates' && BRAND.online && (
-              <Card>
-                <Row>
-                  <Switch checked={settings.checkForUpdates} onChange={(checkForUpdates) => void changeSettings({ checkForUpdates })} label={t('checkAutomatically')} hint={t('settings.updatesHint')} />
-                </Row>
-                <Row>
-                  <UpdateLine />
-                </Row>
-              </Card>
+              <>
+                <UpdatePanel />
+                <Card>
+                  <Row>
+                    <Switch checked={settings.checkForUpdates} onChange={(checkForUpdates) => void changeSettings({ checkForUpdates })} label={t('checkAutomatically')} hint={t('settings.updatesHint')} />
+                  </Row>
+                </Card>
+              </>
             )}
             {page === 'about' && (
               <>
@@ -667,6 +624,7 @@ export function Dialogs() {
   if (dialog.kind === 'signature') return <SignatureDialog docId={dialog.docId} />
   if (dialog.kind === 'certSign') return <CertSignDialog docId={dialog.docId} />
   if (dialog.kind === 'shortcuts') return <ShortcutsDialog />
+  if (dialog.kind === 'whatsNew') return <WhatsNewDialog dialog={dialog} />
   if (dialog.kind === 'print') return <PrintDialog docId={dialog.docId} {...(dialog.pages ? { pages: dialog.pages } : {})} />
   if (dialog.kind === 'savePages') return <SavePagesDialog docId={dialog.docId} {...(dialog.pages ? { pages: dialog.pages } : {})} />
   if (dialog.kind === 'pages') return <PagesDialog key={`${dialog.action}-${dialog.pages.join()}`} dialog={dialog} />
@@ -702,50 +660,6 @@ export function Toasts() {
           </div>
         )
       })}
-    </div>
-  )
-}
-
-/**
- * A slim bar when a new version exists or is ready, so nobody has to open Settings
- * to find out. Dismissed per version; nothing downloads without a click.
- */
-export function UpdateBanner() {
-  const t = useT()
-  const update = useStore((s) => s.update)
-  const [dismissed, setDismissed] = useState<string | null>(null)
-  if (!BRAND.online) return null
-  if (update.state !== 'available' && update.state !== 'downloading' && update.state !== 'ready') return null
-  if (dismissed === `${update.state === 'ready' ? 'ready' : 'available'}-${update.version}`) return null
-  const text =
-    update.state === 'ready'
-      ? t('update.ready', { version: update.version })
-      : update.state === 'downloading'
-        ? t('update.downloading', { version: update.version, percent: update.percent })
-        : t('update.available', { version: update.version })
-  return (
-    <div className="flex h-9 shrink-0 items-center gap-3 border-b border-line bg-accent-soft px-3 text-[13px]" role="status">
-      <span className="flex-1">{text}</span>
-      {update.state === 'available' &&
-        (update.canInstall ? (
-          <Button variant="primary" className="h-7" onClick={() => void window.api.downloadUpdate()}>
-            {t('download')}
-          </Button>
-        ) : (
-          <Button variant="primary" className="h-7" onClick={() => void window.api.openExternal(BRAND.releasesUrl)}>
-            {t('openReleases')}
-          </Button>
-        ))}
-      {update.state === 'ready' && (
-        <Button variant="primary" className="h-7" onClick={() => void window.api.installUpdate()}>
-          {t('restartNow')}
-        </Button>
-      )}
-      {update.state !== 'downloading' && (
-        <button type="button" title={t('close')} className="rounded p-1 text-muted hover:text-ink" onClick={() => setDismissed(`${update.state === 'ready' ? 'ready' : 'available'}-${update.version}`)}>
-          <X size={14} />
-        </button>
-      )}
     </div>
   )
 }
@@ -805,6 +719,7 @@ export function Busy() {
 
 const SHORTCUTS: Array<[string, Key]> = [
   ['Ctrl+O', 'openPdf'],
+  ['Ctrl+Shift+N', 'incognito'],
   ['Ctrl+S', 'save'],
   ['Ctrl+Shift+S', 'saveAs'],
   ['Ctrl+W', 'close'],

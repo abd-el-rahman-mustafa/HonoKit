@@ -132,6 +132,8 @@ const api: PowerApi & { updateState(): Promise<UpdateState> } = {
   onConfirmQuit: (listener) => subscribe(IPC.confirmQuit, () => listener()),
   checkForUpdates: call('checkForUpdates'),
   downloadUpdate: call('downloadUpdate'),
+  cancelUpdate: call('cancelUpdate'),
+  updateSeen: call('updateSeen'),
   installUpdate: call('installUpdate'),
   updateState: call('updateState'),
   setUnsaved: (count, prompt) => ipcRenderer.send(IPC.unsaved, { count, prompt }),

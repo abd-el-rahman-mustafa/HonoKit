@@ -89,6 +89,12 @@ export async function runSmoke(window: BrowserWindow, openFiles: (paths: string[
       await runViewerCheck(window, out, steps, openFiles)
       return
     }
+    // Incognito and the update screens (§150), on files the script made.
+    if (process.env.POWERPDF_SMOKE_ONLY === 'updates') {
+      const { runUpdateCheck } = await import('./updatecheck')
+      await runUpdateCheck(window, out, JSON.parse(process.env.POWERPDF_UPDATE_FILES ?? '[]') as string[], steps, openFiles)
+      return
+    }
     await shot('01-home')
 
     const file = process.env.POWERPDF_SMOKE_FILE

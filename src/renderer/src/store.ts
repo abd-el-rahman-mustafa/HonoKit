@@ -3,6 +3,8 @@ import type { ApiError, ApplyResult, DocInfo, OpNote, ParagraphInfo, Progress, R
 import type { OpInput } from '@shared/ops'
 import { fileKind, samePath, type OpenRequest } from '@shared/opening'
 import { errorKey, formatBytes, hasKey, translate, translateCount, type CountKey, type Key } from './i18n'
+import { BRAND } from '@shared/brand'
+import type { VersionNotes } from '@shared/releaseNotes'
 import { MAX_TRUSTED_HOSTS, safeLink, type SafeLink } from '@shared/links'
 import { beforeWindowCloses, PendingTyping, unsavedIds } from '@shared/typing'
 
@@ -235,6 +237,8 @@ export type Dialog =
   | { kind: 'signature'; docId: string }
   | { kind: 'certSign'; docId: string }
   | { kind: 'shortcuts' }
+  /** Release notes (§150); `now`: of the version running, after an update. */
+  | { kind: 'whatsNew'; version: string; notes: VersionNotes[]; now: boolean }
   /** Print (§60), and saving only some pages. */
   | { kind: 'print'; docId: string; pages?: number[] }
   | { kind: 'savePages'; docId: string; pages?: number[] }
@@ -524,9 +528,15 @@ export async function initialise(): Promise<void> {
   })
 }
 
-export async function changeSettings(patch: Partial<Omit<Settings, 'recent'>>): Promise<void> {
+export async function changeSettings(patch: Partial<Omit<Settings, 'recent' | 'updated'>>): Promise<void> {
   set({ settings: await window.api.setSettings(patch) })
   reportUnsaved()
+}
+
+/** Incognito (§150): while on, the files, folders and digital ID used are not remembered. It stays on until switched off. */
+export async function setIncognito(on: boolean): Promise<void> {
+  await changeSettings({ incognito: on })
+  toast('info', t(on ? 'incognito.nowOn' : 'incognito.nowOff', { app: BRAND.name }))
 }
 
 // --- opening, closing, saving -----------------------------------------------------------

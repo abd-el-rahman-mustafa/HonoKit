@@ -38,7 +38,10 @@ const plex = (): ReturnType<typeof fontkit.create> => fontkit.create(readFileSyn
 describe('Keep original fonts', () => {
   // A font installed on this PC is named, not embedded: the test page's own two count as not installed.
   beforeAll(() => {
-    const fonts = systemFonts()
+    // On a busy PC Windows may not answer in time; the list is then asked for again, not kept. Only
+    // the kept one (the same object twice) is what the conversion will use.
+    let fonts = systemFonts()
+    for (let i = 0; i < 5 && systemFonts() !== fonts; i++) fonts = systemFonts()
     for (const [key, f] of [...fonts]) if (/^(IBM Plex Sans Arabic|Noto Sans)\b/i.test(f.family)) fonts.delete(key)
   })
 

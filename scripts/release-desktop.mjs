@@ -5,6 +5,7 @@
 //   node scripts/release-desktop.mjs              build, check, and show what would be published
 //   node scripts/release-desktop.mjs --publish    the same, then create the GitHub release
 //   --skip-build                                  check and publish what is already in release/
+//   --notes=<file.md>                             what is new, for people: the app shows it (decisions §150)
 //
 // Desktop tags are `vX.Y.Z` and the release is always marked "Latest", because electron-updater
 // reads only the release marked "Latest".
@@ -35,6 +36,11 @@ function run(command, commandArgs) {
   if (r.status !== 0) fail(`${command} failed (electron-builder's "spawn UNKNOWN" on this PC: run again).`)
 }
 
+// The app shows the part under "What's new" up to "Download"; without --notes it has nothing to show.
+const newsFile = [...args].find((a) => a.startsWith('--notes='))?.slice(8)
+if (newsFile && !existsSync(newsFile)) fail(`${newsFile} does not exist.`)
+const news = newsFile ? readFileSync(newsFile, 'utf8').replace(/\r\n/g, '\n').trim() : ''
+
 if (!args.has('--skip-build')) {
   run('npm', ['run', 'build'])
   run('npx', ['electron-builder', '--win', 'nsis', 'portable', '--x64', '--publish', 'never', '--config', 'electron-builder.unsigned.cjs'])
@@ -57,24 +63,9 @@ if (/publisherName/.test(appUpdate)) fail('The build demands a signature it does
 console.log(`\n✓ HonoKit ${version}: ${files.join(', ')}`)
 console.log(`  installer sha512 ${sha512.slice(0, 16)}… matches latest.yml; updates read ${REPO}`)
 
-if (!args.has('--publish')) {
-  console.log(`\nNot published. To publish ${tag} to ${REPO} as "Latest": node scripts/release-desktop.mjs --skip-build --publish`)
-  process.exit(0)
-}
-
-const gh = (...a) => execFileSync('gh', a, { cwd: root, encoding: 'utf8' }).trim()
-let exists = true
-try {
-  gh('release', 'view', tag, '--repo', REPO)
-} catch {
-  exists = false
-}
-if (exists) fail(`${REPO} already has ${tag}. Raise the version in package.json first.`)
-
-const notes = join(tmpdir(), `honokit-${version}-notes.md`)
-writeFileSync(
-  notes,
-  `## HonoKit ${version} for Windows
+const body = `## HonoKit ${version} for Windows
+${news ? `\n## What's new\n\n${news}\n` : ''}
+## Download
 
 | File | |
 | --- | --- |
@@ -89,7 +80,25 @@ Your files never leave your computer. The only connection HonoKit makes is the u
 
 **Android:** [HonoKit for Android](https://github.com/abd-el-rahman-mustafa/HonoKit-Android/releases/latest).
 `
-)
+if (news) console.log(`\nRelease notes:\n\n${body}`)
+else console.log(`\n! No --notes=<file.md>: the app will not show what is new in ${version}.`)
+
+if (!args.has('--publish')) {
+  console.log(`\nNot published. To publish ${tag} to ${REPO} as "Latest": node scripts/release-desktop.mjs --skip-build --publish${newsFile ? ` --notes=${newsFile}` : ' --notes=<file.md>'}`)
+  process.exit(0)
+}
+
+const gh = (...a) => execFileSync('gh', a, { cwd: root, encoding: 'utf8' }).trim()
+let exists = true
+try {
+  gh('release', 'view', tag, '--repo', REPO)
+} catch {
+  exists = false
+}
+if (exists) fail(`${REPO} already has ${tag}. Raise the version in package.json first.`)
+
+const notes = join(tmpdir(), `honokit-${version}-notes.md`)
+writeFileSync(notes, body)
 console.log(`\nPublishing ${tag} to ${REPO}…`)
 gh('release', 'create', tag, ...files.map(rel), '--repo', REPO, '--title', `HonoKit ${version}`, '--notes-file', notes, '--latest')
 const latest = gh('api', `repos/${REPO}/releases/latest`, '--jq', '.tag_name')

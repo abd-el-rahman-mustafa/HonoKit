@@ -185,10 +185,18 @@ const viewerRuns = [
   { name: 'viewer-edit-ar-dark', lang: 'ar', theme: 'dark', mode: 'edit', files: ['--edit', pdfs[3 % pdfs.length], join(pictures, '05 mountains.avif')], more: [] }
 ]
 
+// Incognito and the update screens (decisions §150; src/main/updatecheck.ts).
+const updateFiles = JSON.stringify([sample, join(out, 'sample-scan.pdf'), firstPicture, join(pictures, '03 logo.png')])
+const updateRuns = [
+  { name: 'updates-en-light', lang: 'en', theme: 'light', updates: true },
+  { name: 'updates-ar-dark', lang: 'ar', theme: 'dark', updates: true },
+  { name: 'updates-en-narrow', lang: 'en', theme: 'dark', updates: true, width: 960 }
+]
+
 let failed = false
 // --only=en-light,viewer-ar-dark runs just those.
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',')
-for (const run of [...runs, ...viewerRuns].filter((r) => !only || only.includes(r.name))) {
+for (const run of [...runs, ...viewerRuns, ...updateRuns].filter((r) => !only || only.includes(r.name))) {
   const folder = join(out, packagedAt > 0 ? `packaged-${run.name}` : run.name)
   rmSync(folder, { recursive: true, force: true })
   const viewer = 'mode' in run
@@ -197,12 +205,13 @@ for (const run of [...runs, ...viewerRuns].filter((r) => !only || only.includes(
       ...process.env,
       POWERPDF_SMOKE: folder,
       POWERPDF_SMOKE_FILE: viewer ? '' : sample,
-      POWERPDF_SMOKE_ONLY: viewer ? 'viewer' : (process.env.POWERPDF_SMOKE_ONLY ?? ''),
+      POWERPDF_SMOKE_ONLY: viewer ? 'viewer' : run.updates ? 'updates' : (process.env.POWERPDF_SMOKE_ONLY ?? ''),
+      POWERPDF_UPDATE_FILES: updateFiles,
       POWERPDF_VIEWER_MODE: viewer ? run.mode : '',
       POWERPDF_VIEWER_PDFS: JSON.stringify(viewer ? run.more : []),
       POWERPDF_SMOKE_LANG: run.lang,
       POWERPDF_SMOKE_THEME: run.theme,
-      POWERPDF_SMOKE_LABELS: JSON.stringify(run.labels),
+      POWERPDF_SMOKE_LABELS: JSON.stringify(run.labels ?? {}),
       POWERPDF_SMOKE_WIDTH: String(run.width ?? ''),
       ELECTRON_ENABLE_LOGGING: '1'
     },
@@ -218,8 +227,8 @@ for (const run of [...runs, ...viewerRuns].filter((r) => !only || only.includes(
   console.log(`\n== ${run.name}: exit ${result.status}`)
   for (const s of report.steps) console.log(`  step  ${s}`)
   for (const e of report.errors) console.log(`  ERROR ${e}`)
-  // The viewer check's yes/no steps must all be yes.
-  const no = viewer ? report.steps.filter((s) => /: false|false,|false$/.test(s)) : []
+  // The yes/no steps of the viewer and update checks must all be yes.
+  const no = viewer || run.updates ? report.steps.filter((s) => /: false|false,|false$/.test(s)) : []
   for (const s of no) console.log(`  FAILED ${s}`)
   if (result.status !== 0 || no.length) failed = true
 }
