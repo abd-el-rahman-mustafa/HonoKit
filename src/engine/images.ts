@@ -1,5 +1,6 @@
 import { PdfError } from './errors'
 import { free, mupdf, newPdf, openPdf, saveBytes, SAVE_FINAL } from './mupdf'
+import { openPicture } from './openpicture'
 import { renderPage, type RenderedPage } from './render'
 import { exifOrientation, orientationTurn } from '@shared/exif'
 
@@ -44,7 +45,7 @@ export function imagesToPdf(images: Uint8Array[], options: ImagesToPdfOptions): 
     for (const [i, bytes] of images.entries()) {
       let image: mupdf.Image
       try {
-        image = new mupdf.Image(bytes)
+        image = openPicture(bytes)
       } catch {
         throw new PdfError('unsupported', `Picture ${i + 1} could not be read. Use PNG, JPEG, GIF, BMP or TIFF.`)
       }

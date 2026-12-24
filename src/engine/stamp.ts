@@ -6,6 +6,7 @@ import { PdfError } from './errors'
 import { embedFace, type FontFace } from './fonts'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { NATIVE_PREFIX } from './nativefont'
+import { claimsTooMuch, openPicture } from './openpicture'
 import { tokens } from './contentfix'
 import { rotationOf } from './pages'
 import { hardLines } from './rows'
@@ -218,6 +219,7 @@ async function embedPicture(pdf: PDFDocument, bytes: Uint8Array): Promise<PDFIma
   const isPng = bytes[0] === 0x89 && bytes[1] === 0x50
   const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8
   try {
+    if (claimsTooMuch(bytes)) throw new Error('damaged')
     if (isPng) return await pdf.embedPng(bytes)
     // A phone photo stored sideways (EXIF orientation) is turned upright first, as its preview shows it (§61).
     if (isJpg && exifOrientation(bytes) !== 1) {
@@ -226,7 +228,7 @@ async function embedPicture(pdf: PDFDocument, bytes: Uint8Array): Promise<PDFIma
     }
     if (isJpg) return await pdf.embedJpg(bytes)
     // Other formats MuPDF reads (BMP, GIF, TIFF, PNM) are converted to PNG through it.
-    const image = new mupdf.Image(bytes)
+    const image = openPicture(bytes)
     const pixmap = image.toPixmap()
     const png = pixmap.asPNG()
     free(pixmap, image)

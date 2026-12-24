@@ -1,6 +1,7 @@
 import { PDFDocument } from 'pdf-lib'
 import { PdfError } from './errors'
 import { free, mupdf } from './mupdf'
+import { openPicture } from './openpicture'
 import { exifOrientation, orientationTurn } from '@shared/exif'
 
 export { exifOrientation, orientationTurn }
@@ -54,7 +55,7 @@ const quad = (c: Corners): Point[] => [c[0], c[1], c[2], c[3]]
 export function loadUpright(bytes: Uint8Array): mupdf.Pixmap {
   let image: mupdf.Image
   try {
-    image = new mupdf.Image(bytes)
+    image = openPicture(bytes)
   } catch (error) {
     throw new PdfError('bad-arguments', `This picture could not be read: ${(error as Error).message}`)
   }

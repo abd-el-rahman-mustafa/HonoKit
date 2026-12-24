@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { exifOrientation, orientationTurn } from '@shared/exif'
 import { PdfError } from './errors'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
+import { openPicture } from './openpicture'
 import { safeRedact } from './saferedact'
 import { pageFrame, placeOverlay } from './stamp'
 
@@ -747,7 +748,7 @@ function draw(doc: PdfDoc, pageIndex: number, picture: Uint8Array | mupdf.Image,
   if (picture instanceof mupdf.Image) image = picture
   else
     try {
-      image = new mupdf.Image(picture)
+      image = openPicture(picture)
     } catch {
       throw new PdfError('unsupported', 'This picture could not be read. Use PNG or JPEG.')
     }
@@ -843,7 +844,7 @@ export async function changePicture(bytes: Uint8Array, pageIndex: number, box: B
       // The new picture fits inside the old one's box, keeping its own proportions.
       let size: { width: number; height: number }
       try {
-        const probe = new mupdf.Image(change.picture)
+        const probe = openPicture(change.picture)
         size = { width: probe.getWidth(), height: probe.getHeight() }
         free(probe)
       } catch {
@@ -864,7 +865,7 @@ export async function changePicture(bytes: Uint8Array, pageIndex: number, box: B
         let added: mupdf.PDFObject | null = null
         make = (_picture, was) => {
           if (!added) {
-            const image = new mupdf.Image(change.picture)
+            const image = openPicture(change.picture)
             try {
               added = doc.addImage(image)
             } finally {
