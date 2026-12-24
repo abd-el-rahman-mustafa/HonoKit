@@ -31,6 +31,12 @@ const TERMINATOR = /[%\u066A\u2030\u2031#$\u00A2-\u00A5\u20A0-\u20CF\u00B0+\u221
 /** Separators that join two numbers around them (W4): "1,200", "2026/11", "12:30", "3.5". */
 const SEPARATOR = /[.,:/\u060C\u066B\u066C-]/
 const MARK = /\p{M}/u
+/** Signs that hold two numbers together only when no Arabic letter comes before them (W2, W4, W5): "12-15", "20\u00B12". */
+const SIGN = /[-+\u2212\u00B1]/
+const INDIC_DIGIT = /[\u0660-\u0669\u06F0-\u06F9]/
+const ARABIC_LETTER = /\p{Script=Arabic}/u
+/** How a phone number or an Emirates ID starts, which is written from the left wherever it stands. */
+const PHONE_START = /^(?:\+|0\d|784$)/
 const MIRROR: Record<string, string> = { '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<', '\u00AB': '\u00BB', '\u00BB': '\u00AB', '\u2039': '\u203A', '\u203A': '\u2039' }
 
 const OPENING = '([{'
@@ -214,7 +220,7 @@ export function readingOrder<G extends Placed>(clusters: G[][], pageAsRead?: boo
   if (rtl) {
     seq.reverse()
     // Latin words and numbers read left to right inside the Arabic line; brackets outside them are mirrored back.
-    const islands = ltrIslands(seq.map((e) => ({ t: e.t, c: e.k[0]!.c })))
+    const islands = ltrIslands(seq.map((e) => ({ t: e.t, c: e.k[0]!.c })), true)
     const inside = new Set<number>()
     for (const [a, b] of islands) {
       const run = seq.slice(a, b + 1).reverse()
@@ -268,10 +274,13 @@ export function readingOrder<G extends Placed>(clusters: G[][], pageAsRead?: boo
  * read left to right: Latin words with the spaces and punctuation between them, numbers. Two
  * numbers apart (a date range "2032 – 2033", "09 مارس") are two stretches, as the bidi algorithm
  * has it; a number next to a word ("Office 2016", "TEST-INV-2026-000024") stays with it.
- * Inclusive index pairs.
+ * So are two numbers with a hyphen or a sign between them after an Arabic letter: "12-15" typed
+ * there is drawn "15-12". A phone number drawn from the left all the same ("04-1234567") stays whole.
+ * Inclusive index pairs. `reversed`: the items are the line as drawn, from right to left.
  */
-export function ltrIslands(items: Array<{ t: Kind; c: string }>): Array<[number, number]> {
+export function ltrIslands(line: Array<{ t: Kind; c: string }>, reversed = false): Array<[number, number]> {
   const strong = (t: Kind): boolean => t === 'L' || t === 'EN'
+  const items = signsApart(line, reversed)
   /** The word around `k` has no letters (a number with its signs). */
   const numeric = (k: number): boolean => {
     for (let i = k; i >= 0 && items[i]!.c.trim() !== '' && items[i]!.t !== 'R'; i--) if (items[i]!.t === 'L') return false
@@ -291,10 +300,49 @@ export function ltrIslands(items: Array<{ t: Kind; c: string }>): Array<[number,
       if (t === 'R') break
       if (!strong(t)) continue
       const gap = items.slice(end + 1, j)
-      if (gap.length && numeric(end) && numeric(j) && !(gap.length === 1 && SEPARATOR.test(gap[0]!.c))) break
+      if (gap.length && numeric(end) && numeric(j) && !(gap.length === 1 && SEPARATOR.test(gap[0]!.c) && !SIGN.test(gap[0]!.c))) break
       end = j
     }
     out.push([i, end])
+    i = end + 1
+  }
+  return out
+}
+
+/** The line with the signs that part two numbers (see ltrIslands) made neutral. */
+function signsApart(line: Array<{ t: Kind; c: string }>, reversed: boolean): Array<{ t: Kind; c: string }> {
+  const out = [...line]
+  /** The nearest letter before is an Arabic one: European digits after it count as Arabic numbers. */
+  let afterArabic = false
+  let i = 0
+  while (i < line.length) {
+    const { t, c } = line[i]!
+    if (t !== 'EN') {
+      if (t === 'L') afterArabic = false
+      else if (t === 'R' && LETTER.test(c)) afterArabic = ARABIC_LETTER.test(c)
+      i++
+      continue
+    }
+    let end = i
+    while (line[end + 1]?.t === 'EN') end++
+    // Beside a Latin word, which was typed first cannot be told from the page: left as it is.
+    const next = line.slice(end + 1).find((e) => e.t === 'L' || e.t === 'R')
+    const besideLatin = line[i - 1]?.t === 'L' || next?.t === 'L'
+    const stretch = line.slice(i, end + 1).map((e) => e.c)
+    const shown = (reversed ? [...stretch].reverse() : stretch).join('')
+    const groups = shown.split(new RegExp(`(?<=\\p{Nd})${SIGN.source}`, 'u'))
+    const fromLeft = PHONE_START.test(groups[0]!) && !PHONE_START.test(groups[groups.length - 1]!)
+    if (!besideLatin && !fromLeft)
+      for (let k = i; k <= end; k++) {
+        if (!SIGN.test(line[k]!.c)) continue
+        const before = line[k - 1]?.c ?? ''
+        const after = line[k + 1]?.c ?? ''
+        const between = k > i && k < end && DIGIT.test(before) && DIGIT.test(after)
+        const apart = between && (afterArabic || INDIC_DIGIT.test(before) || INDIC_DIGIT.test(after))
+        // A plus drawn at a number's right is read first: "971+" is "+971".
+        const plusFirst = reversed && afterArabic && k === i && line[k]!.c === '+' && DIGIT.test(after)
+        if (apart || plusFirst) out[k] = { t: 'N', c: line[k]!.c }
+      }
     i = end + 1
   }
   return out
