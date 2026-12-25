@@ -151,6 +151,9 @@ export function documentFonts(doc: PdfDoc, pages?: number[]): DocFont[] {
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
+/** A font's name without its subset tag, whose six letters say nothing of the face. */
+const plainName = (e: FontEntry): string => e.baseFont.replace(/^[A-Z]{6}\+/, '')
+
 /**
  * Every face of a family the page carries as a usable TrueType/OpenType file, with its weight and
  * style read from its name — for the editor to show typing in the document's own font (§66).
@@ -161,7 +164,7 @@ export function embeddedFaces(doc: PdfDoc, pageIndex: number, family: string): A
   const seen = new Set<string>()
   for (const e of pageFonts(doc, pageIndex)) {
     if (compact(familyOf(e.baseFont)) !== want || isOcrPlaceholder(e.baseFont)) continue
-    const n = e.baseFont.toLowerCase()
+    const n = plainName(e).toLowerCase()
     const bold = /bold|black|heavy|semibold/.test(n)
     const italic = /italic|oblique/.test(n)
     const key = `${bold}|${italic}`
@@ -176,15 +179,15 @@ export function embeddedFaces(doc: PdfDoc, pageIndex: number, family: string): A
 
 /**
  * The embedded file of the font a paragraph was set in, if new text can be drawn with it: the
- * page's font whose family matches, preferring the same weight and slant.
+ * page's font whose family matches, preferring the same weight and slant. With `must`, only a face
+ * that has them: bold asked for in a font the page carries in regular only is not drawn regular.
  */
-export function embeddedFont(doc: PdfDoc, pageIndex: number, family: string, bold: boolean, italic: boolean): Uint8Array | null {
+export function embeddedFont(doc: PdfDoc, pageIndex: number, family: string, bold: boolean, italic: boolean, must: { weight?: boolean; slant?: boolean } = {}): Uint8Array | null {
   const want = compact(family)
-  const candidates = pageFonts(doc, pageIndex).filter((e) => compact(familyOf(e.baseFont)) === want && !isOcrPlaceholder(e.baseFont))
-  const score = (e: FontEntry): number => {
-    const n = e.baseFont.toLowerCase()
-    return (/bold|black|heavy|semibold/.test(n) === bold ? 2 : 0) + (/italic|oblique/.test(n) === italic ? 1 : 0)
-  }
+  const heavy = (e: FontEntry): boolean => /bold|black|heavy|semibold/i.test(plainName(e)) === bold
+  const leans = (e: FontEntry): boolean => /italic|oblique/i.test(plainName(e)) === italic
+  const candidates = pageFonts(doc, pageIndex).filter((e) => compact(familyOf(e.baseFont)) === want && !isOcrPlaceholder(e.baseFont) && (!must.weight || heavy(e)) && (!must.slant || leans(e)))
+  const score = (e: FontEntry): number => (heavy(e) ? 2 : 0) + (leans(e) ? 1 : 0)
   for (const e of candidates.sort((a, b) => score(b) - score(a))) {
     const file = fontFile(e.dict)
     if (file && (file.kind === 'truetype' || file.kind === 'opentype') && readable(file.bytes)) return file.bytes

@@ -1,7 +1,7 @@
 import fontkit from '@pdf-lib/fontkit'
 import { beginText, endText, PDFDocument, PDFHexString, PDFNumber, PDFOperator, PDFOperatorNames, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze, setFillingRgbColor, setFontAndSize, setTextMatrix, StandardFonts, type PDFFont, type PDFName, type PDFPage } from 'pdf-lib'
 import type { ParagraphInfo } from '@shared/ipc'
-import { detectDirection, visualRuns } from './bidi'
+import { detectDirection, hasArabic, visualRuns } from './bidi'
 import { PdfError } from './errors'
 import { embedFace } from './fonts'
 import { systemFontBytes } from './systemFonts'
@@ -724,7 +724,9 @@ export async function replaceText(bytes: Uint8Array, pageIndex: number, box: Box
     const ownFamily = mainFamily(p)
     const keepOwn = !changes.style?.family && !changes.style?.kind
     const installed = keepOwn && ownFamily ? installedFamily(ownFamily) : null
-    const ownFile = keepOwn && ownFamily && !installed ? ownFontFile(doc, pageIndex, ownFamily, changes.style?.bold ?? p.style.bold, changes.style?.italic ?? p.style.italic) : null
+    const face = { bold: changes.style?.bold ?? p.style.bold, italic: changes.style?.italic ?? p.style.italic }
+    const faceChanged = face.bold !== p.style.bold || face.italic !== p.style.italic
+    const ownFile = keepOwn && ownFamily && !installed ? ownFontFile(doc, pageIndex, ownFamily, face.bold, face.italic, faceChanged ? text : undefined) : null
     // Only the words changed (no new style, place or width): the lines before the first change,
     // and after the last one, keep their own letters untouched — whatever font they are in (§58).
     // The styles of the new text (§65): as the person set them, or the paragraph's own carried over.
@@ -1151,10 +1153,14 @@ function mainFamily(p: Paragraph): string {
   return [...by].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
 }
 
-/** The paragraph's own embedded font file, or null; a damaged font only means a similar one is used. */
-function ownFontFile(doc: PdfDoc, pageIndex: number, family: string, bold: boolean, italic: boolean): Uint8Array | null {
+/**
+ * The paragraph's own embedded font file, or null; a damaged font only means a similar one is used.
+ * `asked`: the words this weight and slant were asked for. The file must then have them, or bold
+ * would change nothing; a similar font has them. Only Arabic has no italic there: it keeps its font.
+ */
+function ownFontFile(doc: PdfDoc, pageIndex: number, family: string, bold: boolean, italic: boolean, asked?: string): Uint8Array | null {
   try {
-    return embeddedFont(doc, pageIndex, family, bold, italic)
+    return embeddedFont(doc, pageIndex, family, bold, italic, asked === undefined ? {} : { weight: true, slant: !hasArabic(asked) })
   } catch {
     return null
   }
@@ -1292,7 +1298,8 @@ async function styledSetter(
       const native = name ? nativeNamed(doc, pageIndex, all, name) : weightChanged ? null : (base.style.native ?? null)
       if (native) st.native = native
       if (weightChanged && opts.own) {
-        const file = ownFontFile(doc, pageIndex, opts.own, st.bold, st.italic)
+        const words = text.split('').filter((_, i) => styleIndex[i] === setters.length).join('')
+        const file = ownFontFile(doc, pageIndex, opts.own, st.bold, st.italic, words)
         if (file) st.embedded = file
         else delete st.embedded
       }
