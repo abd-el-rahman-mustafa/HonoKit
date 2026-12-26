@@ -42,7 +42,7 @@ export function Organizer({ view }: { view: DocView }) {
 
   const pick = (i: number, how: PickHow): void => {
     const now = useStore.getState().docs[id]?.selected ?? selected
-    const r = pickPages(now, anchor, i, how)
+    const r = pickPages(now, anchor, i, how, count)
     setSelected(r.selected)
     setAnchor(r.anchor)
     setFocus(i)

@@ -109,6 +109,9 @@ describe('choosing pages on the grid', () => {
     expect(pickPages([9], 2, 4, 'addRange').selected).toEqual([2, 3, 4, 9])
     // No anchor yet: Shift picks the page alone.
     expect(pickPages([], null, 3, 'range')).toEqual({ selected: [3], anchor: 3 })
+    // The last page clicked was the tenth; five are left: the run may not name pages that are gone.
+    expect(pickPages([], 9, 2, 'range', 5)).toEqual({ selected: [2], anchor: 2 })
+    expect(pickPages([0], 9, 2, 'addRange', 5)).toEqual({ selected: [0, 2], anchor: 2 })
   })
 
   it('aims the menu at the selection only when the page is part of it', () => {

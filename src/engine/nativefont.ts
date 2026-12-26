@@ -1,5 +1,5 @@
 import { readToUnicode } from './ligatures'
-import { type mupdf, type PdfDoc } from './mupdf'
+import { mupdf, type PdfDoc } from './mupdf'
 
 /**
  * New text in the paragraph's own font, as the file has it (docs/decisions.md §59).
@@ -165,11 +165,37 @@ function read(num: number, font: mupdf.PDFObject, seen: Set<number>, take: <T ex
     const cp = chars[0]!.codePointAt(0)!
     if (cp === 0xfffd || cp < 0x20 || joining(cp) || !seen.has(cp) || glyphs.has(cp)) continue
     const width = widthOf.get(code) ?? missing
-    if (!(width > 0) && cp !== 0x20) continue
+    if (!(width > 0)) continue
     glyphs.set(cp, { code, width })
   }
   if (glyphs.size === 0) return null
-  return { num, twoByte, glyphs, space: glyphs.get(0x20)?.width ?? 250 }
+  const space = glyphs.get(0x20)?.width ?? 250
+  // A space the page shows may be a gap between words, not a letter of the font. Its code then has
+  // no width (dropped above: the words would run together) or no glyph (a reader draws a box).
+  if (!twoByte && glyphs.has(0x20) && !spaceInFile(font, take, deref)) glyphs.delete(0x20)
+  return { num, twoByte, glyphs, space }
+}
+
+/** Whether a simple font's embedded file has a glyph for the space; true when there is no file to ask. */
+function spaceInFile(font: mupdf.PDFObject, take: <T extends mupdf.PDFObject | null | undefined>(o: T) => T, deref: (o: mupdf.PDFObject | null) => mupdf.PDFObject | null): boolean {
+  const descriptor = deref(take(font.get('FontDescriptor')))
+  if (!descriptor || !descriptor.isDictionary()) return true
+  for (const key of ['FontFile2', 'FontFile3', 'FontFile']) {
+    const file = take(descriptor.get(key))
+    if (!file || !file.isStream()) continue
+    const buffer = file.readStream()
+    let loaded: mupdf.Font | null = null
+    try {
+      loaded = new mupdf.Font('space', new Uint8Array(buffer.asUint8Array()))
+      return loaded.encodeCharacter(0x20) > 0
+    } catch {
+      return true
+    } finally {
+      loaded?.destroy()
+      buffer.destroy()
+    }
+  }
+  return true
 }
 
 /** Whether every letter of `text` (spaces aside) is in the font. */

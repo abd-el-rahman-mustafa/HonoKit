@@ -25,10 +25,11 @@ export function SidePanel({ view, start }: { view: DocView; start?: boolean }) {
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {view.side === 'thumbnails' && <ThumbnailList view={view} />}
-        {view.side === 'bookmarks' && <BookmarkList view={view} />}
+        {/* Each list starts afresh in another document: its own last-clicked page, open bookmarks and comments. */}
+        {view.side === 'thumbnails' && <ThumbnailList key={view.info.id} view={view} />}
+        {view.side === 'bookmarks' && <BookmarkList key={view.info.id} view={view} />}
         {view.side === 'search' && <SearchResults view={view} />}
-        {view.side === 'comments' && <MarkupList view={view} />}
+        {view.side === 'comments' && <MarkupList key={view.info.id} view={view} />}
         {view.side === 'info' && <DocumentInfo view={view} />}
       </div>
     </aside>
@@ -68,7 +69,7 @@ function ThumbnailList({ view }: { view: DocView }) {
       goToPage(id, i)
       return
     }
-    const r = pickPages(selected, anchor ?? view.page, i, how)
+    const r = pickPages(selected, anchor !== null && anchor < count ? anchor : view.page, i, how, count)
     setSelected(r.selected)
     setAnchor(r.anchor)
   }
@@ -445,6 +446,12 @@ function SearchResults({ view }: { view: DocView }) {
 function SearchHits({ view }: { view: DocView }) {
   const t = useT()
   const { hits, index, query, busy } = view.search
+  const current = hits[index]?.page
+  // Next and Previous keep the current page's row in sight in a long list.
+  const row = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    row.current?.scrollIntoView({ block: 'nearest' })
+  }, [view.info.id, query, busy, current])
   if (!query) return <p className="p-4 text-[12px] leading-relaxed text-muted">{t('searchPanelHint')}</p>
   if (busy)
     return (
@@ -456,7 +463,6 @@ function SearchHits({ view }: { view: DocView }) {
   if (!hits.length) return <p className="p-4 text-[12px] text-muted">{t('noResults')}</p>
   // One row per page, with how many matches it has.
   const pages = [...new Set(hits.map((h) => h.page))]
-  const current = hits[index]?.page
   return (
     <div className="flex flex-col p-2">
       <p className="px-2 pb-2 text-[12px] text-muted">{t('matchesOnPages', { count: hits.length, pages: pages.length })}</p>
@@ -466,6 +472,7 @@ function SearchHits({ view }: { view: DocView }) {
         return (
           <button
             key={p}
+            ref={p === current ? row : undefined}
             type="button"
             onClick={() => {
               const i = hits.findIndex((h) => h.page === p)

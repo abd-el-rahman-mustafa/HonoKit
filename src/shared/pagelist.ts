@@ -70,9 +70,13 @@ export function pickHow(keys: { shiftKey: boolean; ctrlKey: boolean; metaKey?: b
   return add ? 'toggle' : 'only'
 }
 
-/** The selection after picking page `index`; sorted, no repeats. The anchor moves only on single picks. */
-export function pickPages(selected: number[], anchor: number | null, index: number, how: PickHow): { selected: number[]; anchor: number | null } {
+/**
+ * The selection after picking page `index` of `count`; sorted, no repeats. The anchor moves only on
+ * single picks; one past the end (its page was deleted since) is no anchor.
+ */
+export function pickPages(selected: number[], last: number | null, index: number, how: PickHow, count = Infinity): { selected: number[]; anchor: number | null } {
   const sorted = (pages: number[]): number[] => [...new Set(pages)].sort((a, b) => a - b)
+  const anchor = last !== null && last < count ? last : null
   const run = (from: number): number[] => Array.from({ length: Math.abs(index - from) + 1 }, (_, k) => Math.min(from, index) + k)
   switch (how) {
     case 'only':

@@ -235,7 +235,7 @@ export function App() {
         <ToolPanel />
         {reading && <SidePanel view={view} start />}
         <main className="relative flex min-w-0 flex-1 flex-col">
-          {scanning ? <ScanView key={tool} goal={tool as ScanGoal} /> : isImageTool(tool) ? tool === 'imgEditor' ? <PhotoEditor /> : <ImageToolView key={tool} tool={tool} /> : tool === 'imagesToPdf' ? <ImagesView /> : tool === 'compare' ? <CompareView /> : tool === 'batch' ? <BatchView /> : combining ? <CombineView /> : view ? view.mode === 'organize' ? <Organizer view={view} /> : <Canvas view={view} /> : picture ? <PictureViewer key={picture.id} picture={picture} /> : opening !== null ? <Opening name={opening} /> : <Home />}
+          {scanning ? <ScanView key={tool} goal={tool as ScanGoal} /> : isImageTool(tool) ? tool === 'imgEditor' ? <PhotoEditor /> : <ImageToolView key={tool} tool={tool} /> : tool === 'imagesToPdf' ? <ImagesView /> : tool === 'compare' ? <CompareView /> : tool === 'batch' ? <BatchView /> : combining ? <CombineView /> : view ? view.mode === 'organize' ? <Organizer key={view.info.id} view={view} /> : <Canvas view={view} /> : picture ? <PictureViewer key={picture.id} picture={picture} /> : opening !== null ? <Opening name={opening} /> : <Home />}
         </main>
         {view && !combining && !reading && <SidePanel view={view} />}
         {view && !combining && !reading && <RightRail view={view} />}
