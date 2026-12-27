@@ -373,7 +373,8 @@ export function SavePagesDialog({ docId, pages: preset }: { docId: string; pages
     if (separate) {
       const folder = await window.api.pickFolder()
       if (!folder) return
-      await writeFiles(() => window.api.split(view.info.id, pages.map((p) => [p, p] as [number, number]), folder), t('savePages.title'), folder)
+      // The pages leave the document only once their files are written.
+      if (!(await writeFiles(() => window.api.split(view.info.id, pages.map((p) => [p, p] as [number, number]), folder), t('savePages.title'), folder))) return
     } else {
       if (!(await newDocument(() => window.api.extract(view.info.id, pages), t('savePages.title')))) return
       const created = useStore.getState().active

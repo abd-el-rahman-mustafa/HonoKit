@@ -1002,14 +1002,16 @@ export async function redo(id: string): Promise<void> {
   if (info) putDoc(info, false)
 }
 
-export async function extractPages(id: string, pages: number[]): Promise<void> {
+export async function extractPages(id: string, pages: number[]): Promise<boolean> {
   const info = await busy(t('extract'), async () => unwrap(await window.api.extract(id, pages)))
   if (info) putDoc(info)
+  return !!info
 }
 
 /**
  * Acrobat's Extract: the pages as one new document (a new tab, unsaved) or as a file per page in
- * a folder the person chooses; with `remove`, they then leave this document (one Undo).
+ * a folder the person chooses; with `remove`, they then leave this document (one Undo), but only
+ * once they are kept elsewhere: a full disk or a refused folder must not cost the person the pages.
  */
 export async function extractPagesAs(id: string, pages: number[], each: boolean, remove: boolean): Promise<boolean> {
   const view = get().docs[id]
@@ -1017,8 +1019,8 @@ export async function extractPagesAs(id: string, pages: number[], each: boolean,
   if (each) {
     const folder = await window.api.pickFolder()
     if (!folder) return false
-    await writeFiles(() => window.api.split(id, pages.map((p) => [p, p] as [number, number]), folder), t('extract'), folder)
-  } else await extractPages(id, pages)
+    if (!(await writeFiles(() => window.api.split(id, pages.map((p) => [p, p] as [number, number]), folder), t('extract'), folder))) return false
+  } else if (!(await extractPages(id, pages))) return false
   if (remove && pages.length < view.info.pages.length) {
     // The new document is in front now; the pages go from this one.
     if (await apply(id, { op: 'delete', pages }, t('delete'))) updateView(id, { selected: [] })
@@ -1097,9 +1099,11 @@ export async function newDocument(make: () => Promise<Result<DocInfo>>, label: s
   return true
 }
 
-export async function writeFiles(make: () => Promise<Result<string[]>>, label: string, folder: string): Promise<void> {
+/** Runs a job that writes files and says how many; false when it failed (the reason is shown). */
+export async function writeFiles(make: () => Promise<Result<string[]>>, label: string, folder: string): Promise<boolean> {
   const files = await busy(label, async () => unwrap(await make()))
   if (files) toast('success', t('filesWritten', { count: files.length, folder }), { label: t('showInFolder'), run: () => void window.api.showInFolder(files[0] ?? folder) })
+  return !!files
 }
 
 // --- viewing ---------------------------------------------------------------------------------
