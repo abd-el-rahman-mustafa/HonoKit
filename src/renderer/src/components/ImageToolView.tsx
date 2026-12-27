@@ -43,6 +43,8 @@ export interface Card {
 
 let counter = 0
 
+/** Frames shown after GIF to pictures; all of them are saved. */
+const FRAMES_SHOWN = 120
 const percent = (language: string, n: number): string => (language === 'ar' ? `${num(language, n)}٪` : `${n}%`)
 /** A meme caption: Impact, white with a black outline, across most of the width. */
 const memeCaption = (text: string, y: number): Promise<MarkLayer> => newTextLayer(text, { font: 'Impact', bold: false, colour: '#ffffff', outline: '#000000', shadow: false, width: 0.8, y, opacity: 1 })
@@ -660,7 +662,7 @@ function ResultView({
         {tool === 'imgFrames' ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
             <div className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-3" data-frames-grid="">
-              {outputs.slice(0, 120).map((r) => (
+              {outputs.slice(0, FRAMES_SHOWN).map((r) => (
                 <div key={r.path} className="flex flex-col items-center gap-1 rounded-lg border border-line bg-surface p-2" title={r.path}>
                   <ResultThumb path={r.path} size={92} />
                   <span className="w-full truncate text-center text-[11px] text-muted" dir="auto">
@@ -669,6 +671,7 @@ function ResultView({
                 </div>
               ))}
             </div>
+            {outputs.length > FRAMES_SHOWN && <p className="pt-4 text-center text-[12px] text-muted">{t('img.firstShown', { shown: num(language, FRAMES_SHOWN), count: num(language, outputs.length) })}</p>}
           </div>
         ) : current?.result && current.info ? (
           <CompareStage key={current.key} tool={tool} before={{ path: current.path, info: current.info }} after={current.result} />

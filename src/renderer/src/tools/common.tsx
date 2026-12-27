@@ -116,7 +116,7 @@ function PagePicker({ view, onClose }: { view: DocView; onClose: (chosen: number
           ))}
         </header>
         <div className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-3 overflow-y-auto bg-sunken p-4">
-          {info.pages.slice(0, 2000).map((p, i) => {
+          {info.pages.map((p, i) => {
             const on = chosen.includes(i)
             const h = Math.min(W * 1.4, (p.height / p.width) * W)
             return (
@@ -125,6 +125,8 @@ function PagePicker({ view, onClose }: { view: DocView; onClose: (chosen: number
                 type="button"
                 onClick={(e) => toggle(i, e.shiftKey)}
                 aria-pressed={on}
+                // Every page is listed; those out of sight are not laid out, so thousands stay quick.
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 150px' }}
                 className={clsx('relative flex flex-col items-center gap-1 rounded-lg border-2 p-1.5', on ? 'border-accent bg-accent-soft' : 'border-transparent hover:border-line')}
               >
                 <span className="flex items-center justify-center" style={{ height: W * 1.4 }}>
