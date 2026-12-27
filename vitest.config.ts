@@ -15,6 +15,10 @@ export default defineConfig({
     // WASM start-up and large fixtures make the first test in a file slow.
     testTimeout: 60_000,
     hookTimeout: 60_000,
-    pool: 'forks'
+    pool: 'forks',
+    setupFiles: ['test/setup.ts'],
+    // Eight finish sooner than one per core on a PC with many (measured with 20).
+    minWorkers: 1,
+    maxWorkers: 8
   }
 })
