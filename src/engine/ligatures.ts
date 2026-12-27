@@ -1,4 +1,5 @@
 import type { mupdf, PdfDoc } from './mupdf'
+import { pageResources } from './resources'
 
 /**
  * Some PDFs say the wrong letters for a ligature: the font draws one glyph named "f_t" (the
@@ -147,6 +148,7 @@ export function repairLigatures(doc: PdfDoc): number {
     return o
   }
   const seen = new Set<number>()
+  const forms = new Set<number>()
   let fixed = 0
   const deref = (o: mupdf.PDFObject | null): mupdf.PDFObject | null => (o && o.isIndirect() ? take(o.resolve()) : o)
   const visit = (fonts: mupdf.PDFObject | null): void => {
@@ -164,18 +166,7 @@ export function repairLigatures(doc: PdfDoc): number {
   }
   try {
     for (let i = 0; i < doc.countPages(); i++) {
-      const res = deref(take(take(doc.findPage(i)).getInheritable('Resources')))
-      if (!res || !res.isDictionary()) continue
-      visit(take(res.get('Font')))
-      const xobjects = deref(take(res.get('XObject')))
-      if (xobjects && xobjects.isDictionary()) {
-        xobjects.forEach((x) => {
-          take(x)
-          const form = deref(x)
-          const r = form && form.isDictionary() ? deref(take(form.get('Resources'))) : null
-          if (r && r.isDictionary()) visit(take(r.get('Font')))
-        })
-      }
+      for (const res of pageResources(doc, i, take, forms)) visit(take(res.get('Font')))
     }
   } finally {
     for (const o of taken) {

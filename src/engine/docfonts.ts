@@ -1,6 +1,7 @@
 import fontkit from '@pdf-lib/fontkit'
 import type { mupdf, PdfDoc } from './mupdf'
 import { familyOf } from './paragraphs'
+import { pageResources } from './resources'
 import { systemFonts } from './systemFonts'
 
 /**
@@ -73,14 +74,13 @@ function fontsOf(fonts: mupdf.PDFObject | null, out: FontEntry[]): void {
   })
 }
 
-/** The font dictionaries a page names in its resources, and those of its form XObjects (a Type0 font's descendant carries the descriptor). */
-function pageFonts(doc: PdfDoc, pageIndex: number): FontEntry[] {
+/**
+ * The font dictionaries a page names in its resources, and those of its form XObjects at any depth
+ * (a Type0 font's descendant carries the descriptor). `seen`: the forms already read, over several pages.
+ */
+function pageFonts(doc: PdfDoc, pageIndex: number, seen?: Set<number>): FontEntry[] {
   const out: FontEntry[] = []
-  const resources = doc.findPage(pageIndex).getInheritable('Resources')
-  const res = resources && resources.isDictionary() ? resources : null
-  fontsOf(dictAt(res, 'Font'), out)
-  const xobjects = dictAt(res, 'XObject')
-  if (xobjects && xobjects.isDictionary()) xobjects.forEach((x) => fontsOf(dictAt(dictAt(x, 'Resources'), 'Font'), out))
+  for (const res of pageResources(doc, pageIndex, undefined, seen)) fontsOf(dictAt(res, 'Font'), out)
   return out
 }
 
@@ -129,9 +129,10 @@ function readable(bytes: Uint8Array): boolean {
 
 export function documentFonts(doc: PdfDoc, pages?: number[]): DocFont[] {
   const seen = new Map<string, DocFont>()
+  const forms = new Set<number>()
   const targets = pages ?? Array.from({ length: doc.countPages() }, (_, i) => i)
   for (const p of targets) {
-    for (const entry of pageFonts(doc, p)) {
+    for (const entry of pageFonts(doc, p, forms)) {
       if (!entry.baseFont) continue
       const subset = /^[A-Z]{6}\+/.test(entry.baseFont)
       const name = entry.baseFont.replace(/^[A-Z]{6}\+/, '')

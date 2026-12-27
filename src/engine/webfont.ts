@@ -1,5 +1,6 @@
 import { free, mupdf, type PdfDoc } from './mupdf'
 import { nativeFont } from './nativefont'
+import { pageResources } from './resources'
 
 /**
  * A PDF's own font made into one the editor's window can show (docs/decisions.md §66), so typing
@@ -287,7 +288,6 @@ const R = (o: mupdf.PDFObject): mupdf.PDFObject => (o.isIndirect() ? o.resolve()
 /** The font file and what goes with it, for the page's font object named `fontName`. */
 function sourceOf(doc: PdfDoc, pageIndex: number, fontName: string): Source | null {
   const plain = (n: string): string => n.replace(/^[A-Z]{6}\+/, '').toLowerCase()
-  const page = doc.findPage(pageIndex)
   let found: Source | null = null
   const visit = (fonts: mupdf.PDFObject | null): void => {
     if (found || !fonts || !fonts.isDictionary()) return
@@ -327,16 +327,7 @@ function sourceOf(doc: PdfDoc, pageIndex: number, fontName: string): Source | nu
       }
     })
   }
-  const res = page.getInheritable('Resources')
-  if (res && res.isDictionary()) {
-    visit(R(res.get('Font')))
-    const xo = R(res.get('XObject'))
-    if (xo.isDictionary())
-      xo.forEach((x) => {
-        const r = R(R(x).get('Resources'))
-        if (r.isDictionary()) visit(R(r.get('Font')))
-      })
-  }
+  for (const res of pageResources(doc, pageIndex)) visit(R(res.get('Font')))
   return found
 }
 

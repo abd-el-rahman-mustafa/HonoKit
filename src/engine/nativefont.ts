@@ -1,5 +1,6 @@
 import { readToUnicode } from './ligatures'
 import { mupdf, type PdfDoc } from './mupdf'
+import { pageResources } from './resources'
 
 /**
  * New text in the paragraph's own font, as the file has it (docs/decisions.md §59).
@@ -64,18 +65,7 @@ export function nativeFont(doc: PdfDoc, pageIndex: number, fontName: string, see
         if (names.some((n) => n && (n === fontName || plain(n) === plain(fontName)))) candidates.push({ num: value.asIndirect(), dict: font })
       })
     }
-    const resources = deref(take(take(doc.findPage(pageIndex)).getInheritable('Resources')))
-    if (!resources || !resources.isDictionary()) return null
-    visit(take(resources.get('Font')))
-    const xobjects = deref(take(resources.get('XObject')))
-    if (xobjects && xobjects.isDictionary()) {
-      xobjects.forEach((x) => {
-        take(x)
-        const form = deref(x)
-        const r = form && form.isDictionary() ? deref(take(form.get('Resources'))) : null
-        if (r && r.isDictionary()) visit(take(r.get('Font')))
-      })
-    }
+    for (const res of pageResources(doc, pageIndex, take)) visit(take(res.get('Font')))
     // The same subset can be named by several resources; prefer an exact name, then the most letters.
     let best: NativeFont | null = null
     for (const c of candidates) {

@@ -3,6 +3,7 @@ import { fromDingbats, isDingbatsFont } from './dingbats'
 import { free, mupdf, rgbOf, type PdfDoc } from './mupdf'
 import { repairLigatureOrder, UNMAPPED } from './text'
 import { bracketsAsRead, clustersOf, joinPieces, readingOrder, splitAtGaps } from './readorder'
+import { pageResources } from './resources'
 
 /**
  * Lines of text with their style, and the paragraphs they form.
@@ -201,7 +202,7 @@ export interface Drawn {
 const HAIR = new mupdf.StrokeState({ lineCap: 'Butt', lineJoin: 'Miter', lineWidth: 0, miterLimit: 10 })
 
 /**
- * Whether the page's fonts (forms one level down included) have a Type 3 font. LibreOffice writes a
+ * Whether the page's fonts (those of its forms included) have a Type 3 font. LibreOffice writes a
  * font it cannot embed as TrueType (a variable font: Cairo) as Type 3 glyphs (d0) that take the text's colour;
  * MuPDF draws those itself, as paths, and gives their text only to be ignored: MuPDF's text has them
  * in black, and loses the letter drawn after its mark ("نادٍ" came out "نا ٍ"; decisions §137).
@@ -226,20 +227,7 @@ function usesType3(doc: PdfDoc, pageIndex: number): boolean {
   }
   try {
     if (!('findPage' in doc)) return false
-    const res = take(doc.findPage(pageIndex).getInheritable('Resources'))
-    if (!res) return false
-    const top = R(res)
-    if (!top.isDictionary()) return false
-    if (inFonts(top)) return true
-    const xo = R(take(top.get('XObject')))
-    let found = false
-    if (xo.isDictionary())
-      xo.forEach((x) => {
-        const form = R(take(x))
-        const r = form.isStream() ? R(take(form.get('Resources'))) : null
-        if (r && r.isDictionary() && inFonts(r)) found = true
-      })
-    return found
+    return pageResources(doc, pageIndex, take).some(inFonts)
   } catch {
     return false
   } finally {
