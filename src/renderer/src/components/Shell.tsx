@@ -50,6 +50,7 @@ import {
   goToPage,
   MODE_TOOLS,
   openAnyWithPicker,
+  openPrint,
   openTool,
   quickTool,
   readDoc,
@@ -139,7 +140,7 @@ function AppMenu({ view }: { view: DocView | null }) {
           <MenuItem label={t('save')} shortcut="Ctrl+S" disabled={!view} onClick={run(() => view && void save(view.info.id))} />
           <MenuItem label={t('saveAs')} shortcut="Ctrl+Shift+S" disabled={!view} onClick={run(() => view && void save(view.info.id, true))} />
           <MenuItem label={t('savePages.menu')} disabled={!view} onClick={run(() => view && setDialog({ kind: 'savePages', docId: view.info.id }))} />
-          <MenuItem label={t('print.menu')} shortcut="Ctrl+P" disabled={!view} onClick={run(() => view && setDialog({ kind: 'print', docId: view.info.id }))} />
+          <MenuItem label={t('print.menu')} shortcut="Ctrl+P" disabled={!view} onClick={run(() => view && void openPrint(view.info.id))} />
           <MenuItem label={t('close')} shortcut="Ctrl+W" disabled={!view} onClick={run(() => view && void closeDoc(view.info.id))} />
           <div className="my-1 h-px bg-line" />
           <MenuItem
@@ -387,7 +388,7 @@ export function GlobalBar({ view }: { view: DocView }) {
         type="button"
         title={`${t('print.menu')} (Ctrl+P)`}
         aria-label={t('print.menu')}
-        onClick={() => setDialog({ kind: 'print', docId: info.id })}
+        onClick={() => void openPrint(info.id)}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
         data-print-button=""
       >
@@ -508,7 +509,7 @@ export function ReadBar({ view }: { view: DocView }) {
         type="button"
         title={`${t('print.menu')} (Ctrl+P)`}
         aria-label={t('print.menu')}
-        onClick={() => setDialog({ kind: 'print', docId: info.id })}
+        onClick={() => void openPrint(info.id)}
         className="ms-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
         data-print-button=""
       >

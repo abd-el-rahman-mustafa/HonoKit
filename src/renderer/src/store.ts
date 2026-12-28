@@ -1253,3 +1253,12 @@ export function stepSearch(id: string, delta: number): void {
 export function setDialog(dialog: Dialog | null): void {
   set({ dialog })
 }
+
+/**
+ * Print…: what is still being typed on the page goes into the document first (§82), so that the
+ * dialog's preview shows what will be printed. Refused (the reason is shown), it does not open.
+ */
+export async function openPrint(id: string, pages?: number[]): Promise<void> {
+  if (!(await commitTyping(id)) || !get().docs[id]) return
+  setDialog({ kind: 'print', docId: id, ...(pages ? { pages } : {}) })
+}

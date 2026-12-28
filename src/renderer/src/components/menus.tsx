@@ -1,5 +1,5 @@
 import { Copy, Crop, FileDown, FileOutput, FilePlus2, Files, KeyRound, Minimize2, Maximize2, Printer, Repeat2, RotateCcw, RotateCw, RefreshCcw, Trash2 } from 'lucide-react'
-import { apply, authorize, goToPage, insertPdfAsking, openTool, replacePagesAsking, resizeThumbs, setDialog, t, tc, THUMB_SIZES, updateView, type DocView } from '../store'
+import { apply, authorize, goToPage, insertPdfAsking, openPrint, openTool, replacePagesAsking, resizeThumbs, setDialog, t, tc, THUMB_SIZES, updateView, type DocView } from '../store'
 import type { MenuEntry } from './ContextMenu'
 
 /**
@@ -55,7 +55,7 @@ export function pageEntries(view: DocView, pages: number[], where?: 'grid' | 'pa
     },
     'separator',
     { id: 'savePdf', label: tc('pagesMenu.savePdf', n), icon: <FileDown size={14} />, onClick: () => setDialog({ kind: 'savePages', docId: id, pages }) },
-    { id: 'print', label: tc('pagesMenu.print', n), icon: <Printer size={14} />, shortcut: 'Ctrl+P', disabled: !info.rights.print, hint: info.rights.print ? undefined : t('print.restricted'), onClick: () => setDialog({ kind: 'print', docId: id, pages }) },
+    { id: 'print', label: tc('pagesMenu.print', n), icon: <Printer size={14} />, shortcut: 'Ctrl+P', disabled: !info.rights.print, hint: info.rights.print ? undefined : t('print.restricted'), onClick: () => void openPrint(id, pages) },
     ...(where && limits
       ? ([
           'separator',

@@ -22,7 +22,7 @@ import { GlobalBar, pickPictureToPlace, QuickTools, ReadBar, RightRail, TitleBar
 import { PictureViewer } from './components/PictureViewer'
 import { SidePanel } from './components/SidePanels'
 import { Viewer } from './components/Viewer'
-import { activeView, closeDoc, copyDocumentText, deletePagesAsking, goToPage, openAny, openAnyWithPicker, quickTool, redo, save, setDialog, setIncognito, toast, undo, updateView, useStore, useT, type DocView, CONVERTIBLE, createPdfFrom, isImageTool } from './store'
+import { activeView, closeDoc, copyDocumentText, deletePagesAsking, goToPage, openAny, openAnyWithPicker, openPrint, quickTool, redo, save, setDialog, setIncognito, toast, undo, updateView, useStore, useT, type DocView, CONVERTIBLE, createPdfFrom, isImageTool } from './store'
 import { ToolPanel } from './tools/ToolPanel'
 
 function useThemeAndLanguage(): void {
@@ -97,7 +97,7 @@ function useShortcuts(): void {
       } else if (view && mod && k === 'p') {
         // Print (§60): HonoPDF's own dialog, not the window's.
         e.preventDefault()
-        setDialog({ kind: 'print', docId: view.info.id })
+        void openPrint(view.info.id)
       } else if (view && mod && k === 'f') {
         e.preventDefault()
         window.dispatchEvent(new Event('powerpdf:find'))
