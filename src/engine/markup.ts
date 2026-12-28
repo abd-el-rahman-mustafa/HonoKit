@@ -4,6 +4,7 @@ import { PdfError } from './errors'
 import { adoptFreeText, moveDrawn, recalled, reviseDrawn, touch } from './drawnMarkup'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { extractLines, selectRange, selectText, type TextLine } from './text'
+import { pageUnit } from './upright'
 
 /**
  * Markup: highlight, underline and strike-through of text, freehand pen, rectangles,
@@ -276,7 +277,7 @@ export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, 
         if (strokes.length === 0) return false
         const annot = page.createAnnotation('Ink')
         annot.setColor(markup.colour)
-        annot.setBorderWidth(markup.width)
+        annot.setBorderWidth(markup.width / pageUnit(page))
         // A single click is a dot: a stroke needs two points to be drawn. Longer strokes are
         // stored as the smooth curve through their points: MuPDF and other readers join the
         // listed points with straight lines (§82).
@@ -289,7 +290,7 @@ export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, 
         const annot = page.createAnnotation(markup.kind === 'rect' ? 'Square' : 'Circle')
         annot.setRect(markup.rect)
         annot.setColor(markup.colour)
-        annot.setBorderWidth(markup.width)
+        annot.setBorderWidth(markup.width / pageUnit(page))
         if (markup.fill) annot.setInteriorColor(markup.fill)
         stamp(annot, markup.opacity, author)
         return true
@@ -308,7 +309,7 @@ export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, 
         const annot = page.createAnnotation('Line')
         annot.setLine(markup.from, markup.to)
         annot.setColor(markup.colour)
-        annot.setBorderWidth(markup.width)
+        annot.setBorderWidth(markup.width / pageUnit(page))
         if (markup.kind === 'arrow') annot.setLineEndingStyles('None', 'OpenArrow')
         stamp(annot, markup.opacity, author)
         return true

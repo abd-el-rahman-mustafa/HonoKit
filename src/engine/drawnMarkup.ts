@@ -5,7 +5,7 @@ import { PdfError } from './errors'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { contentOf, FontSet, measureLine, drawLine } from './stamp'
 import { hardLines } from './rows'
-import { isIdentity, uprightMatrix } from './upright'
+import { isIdentity, pageUnit, uprightMatrix } from './upright'
 
 /**
  * Markup whose look we draw ourselves: stamps, text boxes and callouts (docs/decisions.md §44).
@@ -420,7 +420,8 @@ export async function adoptFreeText(doc: PdfDoc, page: mupdf.PDFPage, annot: mup
       /* no colour */
     }
   }
-  const size = da.size > 0 ? da.size : 12
+  // /DA counts in the page's own units; ours is the size as shown.
+  const size = da.size > 0 ? da.size * pageUnit(page) : 12
   const contents = obj.get('Contents')
   // Acrobat saves line breaks as CR; the text box breaks lines at LF.
   const text = change.text ?? (contents.isString() ? contents.asString().replace(/\r\n?/g, '\n') : '')

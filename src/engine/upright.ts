@@ -18,6 +18,17 @@ export function uprightMatrix(page: mupdf.PDFPage): Matrix {
   return [tidy(d / det), tidy(-b / det), tidy(c / det), tidy(-a / det), 0, 0]
 }
 
+/**
+ * Points of the page as shown for one unit of its own space: 1, or the page's /UserUnit (large
+ * drawings). Rectangles go through the page's transform; a line width or text size written into
+ * the file as a number has to be divided by this.
+ */
+export function pageUnit(page: mupdf.PDFPage): number {
+  const [a, b, c, d] = page.getTransform()
+  const unit = Math.sqrt(Math.abs(a * d - b * c))
+  return Number.isFinite(unit) && unit > 0 ? tidy(unit) : 1
+}
+
 /** How far the page is shown turned, as a widget's /MK /R wants it: 0, 90, 180 or 270 (anticlockwise in PDF space). */
 export function shownTurn(page: mupdf.PDFPage): 0 | 90 | 180 | 270 {
   const [a, b] = uprightMatrix(page)

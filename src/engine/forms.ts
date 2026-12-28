@@ -7,7 +7,7 @@ import { defaultFieldText } from './passwordfields'
 import { contentOf, drawLine, FontSet, measureLine } from './stamp'
 import { extractLines } from './text'
 import { hardLines } from './rows'
-import { isIdentity, shownTurn, turnMatrix } from './upright'
+import { isIdentity, pageUnit, shownTurn, turnMatrix } from './upright'
 
 /**
  * Filling in PDF forms (AcroForm) (docs/decisions.md §47): text fields, checkboxes, radio
@@ -576,6 +576,7 @@ export function addFormFields(bytes: Uint8Array, fields: NewField[], password?: 
       const page = doc.loadPage(f.page) as mupdf.PDFPage
       const [a, b, c, d, e, g] = page.getTransform()
       const turn = shownTurn(page)
+      const unit = pageUnit(page)
       free(page)
       const det = a * d - b * c
       const toPdf = (x: number, y: number): [number, number] => [(d * (x - e) - c * (y - g)) / det, (-b * (x - e) + a * (y - g)) / det]
@@ -600,7 +601,7 @@ export function addFormFields(bytes: Uint8Array, fields: NewField[], password?: 
       const height = f.box[3] - f.box[1]
       // Text fields take Acrobat's Auto size (0): 12 pt where there is room, smaller in a short
       // box or for a long value, so nothing clips; a size fitted to the empty box did once filled.
-      w.put('DA', doc.newString(f.kind === 'text' || f.kind === 'multiline' ? '/Helv 0 Tf 0 g' : `/Helv ${Math.max(6, Math.min(12, Math.round(height * 0.6)))} Tf 0 g`))
+      w.put('DA', doc.newString(f.kind === 'text' || f.kind === 'multiline' ? '/Helv 0 Tf 0 g' : `/Helv ${Math.max(6, Math.min(12, Math.round(height * 0.6))) / unit} Tf 0 g`))
       if (f.kind === 'text' || f.kind === 'multiline') {
         w.put('FT', doc.newName('Tx'))
         if (f.kind === 'multiline') w.put('Ff', 4096)
