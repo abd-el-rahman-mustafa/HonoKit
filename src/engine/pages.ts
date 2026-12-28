@@ -1,4 +1,5 @@
 import { PdfError } from './errors'
+import { keepFieldDefaults } from './formfonts'
 import { free, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
 
@@ -893,6 +894,12 @@ function registerFields(doc: PdfDoc, donor: PdfDoc, top: mupdf.PDFObject[], map:
   if (!root.get('AcroForm').isDictionary()) root.put('AcroForm', doc.addObject(doc.newDictionary()))
   const form = root.get('AcroForm')
   const list = arrayAt(doc, form, 'Fields')
+  const theirs = donor.getTrailer().get('Root').get('AcroForm')
+  if (theirs.isDictionary()) {
+    // The alignment is taken over by a form without fields only: it would move the text of ours.
+    if (list.length === 0 && form.get('Q').isNull() && !theirs.get('Q').isNull()) form.put('Q', map.graftObject(theirs.get('Q')))
+    keepFieldDefaults(doc, form, theirs, top, (o) => map.graftObject(o))
+  }
   const names = new Set<string>()
   for (let i = 0; i < list.length; i++) {
     const t = list.get(i).get('T')
@@ -912,10 +919,9 @@ function registerFields(doc: PdfDoc, donor: PdfDoc, top: mupdf.PDFObject[], map:
     }
     list.push(field)
   }
-  // The other form's defaults (fonts for its fields' text, alignment), where this one has none.
-  const theirs = donor.getTrailer().get('Root').get('AcroForm')
+  // The other form's defaults (fonts for its fields' text), where this one has none.
   if (!theirs.isDictionary()) return
-  for (const key of ['DA', 'Q', 'NeedAppearances', 'SigFlags'] as const) {
+  for (const key of ['DA', 'NeedAppearances', 'SigFlags'] as const) {
     if (form.get(key).isNull() && !theirs.get(key).isNull()) form.put(key, map.graftObject(theirs.get(key)))
   }
   const dr = theirs.get('DR')
