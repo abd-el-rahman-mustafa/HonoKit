@@ -50,18 +50,34 @@ interface Group {
   pages: mupdf.PDFObject[]
 }
 
-/** Removes what the redaction took off the redacted pages from the dictionaries they shared. */
-export function unlinkRemoved(doc: PdfDoc, before: Map<Kind, Map<number, Set<number>>>): number {
+/**
+ * Takes the stored thumbnail (/Thumb) off every page: it pictures the page as it was before the
+ * redaction, and another page may name the same picture. Viewers draw their own. Returns the
+ * pictures' object numbers, for `unlinkRemoved`: resources may list one too.
+ */
+export function dropThumbnails(doc: PdfDoc): Set<number> {
+  const out = new Set<number>()
+  for (let p = 0; p < doc.countPages(); p++) {
+    const page = doc.findPage(p)
+    const thumb = page.get('Thumb')
+    if (thumb.isIndirect()) out.add(thumb.asIndirect())
+    page.delete('Thumb')
+  }
+  return out
+}
+
+/** Removes what the redaction took off the redacted pages, and the `thumbnails` it dropped, from the dictionaries that still name them. */
+export function unlinkRemoved(doc: PdfDoc, before: Map<Kind, Map<number, Set<number>>>, thumbnails: Set<number>): number {
   let unlinked = 0
-  for (const kind of KINDS) unlinked += unlinkKind(doc, kind, before.get(kind) ?? new Map())
+  for (const kind of KINDS) unlinked += unlinkKind(doc, kind, before.get(kind) ?? new Map(), kind === 'XObject' ? thumbnails : new Set())
   return unlinked
 }
 
-function unlinkKind(doc: PdfDoc, kind: Kind, before: Map<number, Set<number>>): number {
+function unlinkKind(doc: PdfDoc, kind: Kind, before: Map<number, Set<number>>, also: Set<number>): number {
   const kept = new Set<number>()
   for (const p of before.keys()) for (const n of refsIn(doc.findPage(p).getInheritable('Resources'), kind)) kept.add(n)
   const removed = new Set<number>()
-  for (const refs of before.values()) for (const n of refs) if (!kept.has(n)) removed.add(n)
+  for (const refs of [...before.values(), also]) for (const n of refs) if (!kept.has(n)) removed.add(n)
   if (removed.size === 0) return 0
   let unlinked = 0
   for (const group of groups(doc, kind).values()) {

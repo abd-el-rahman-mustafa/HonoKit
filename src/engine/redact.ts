@@ -8,7 +8,7 @@ import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
 import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, westernDigits, type RunMatch, type TextLine } from './text'
-import { drawnResources, unlinkRemoved } from './redactresources'
+import { drawnResources, dropThumbnails, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
 import { lettersNear, type Letter } from './letters'
 import { centreInside, fittedMarks, mustGo, partlyMarked, removeMarkedText } from './redacttext'
@@ -715,7 +715,7 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
     // dictionary — the area it covered, and who marked it — in the saved file.
     if (markObjects.length) removeThreads(doc, markObjects)
     // What went may still be named by resources the page shared with others (inherited, shared).
-    unlinkRemoved(doc, drawn)
+    unlinkRemoved(doc, drawn, dropThumbnails(doc))
     // The boxes (and labels) are drawn onto the pages themselves, so they cannot be removed.
     const frames = pages.map((p) => pageFrame(doc, p))
     const overlay = await PDFDocument.create()
