@@ -1,4 +1,4 @@
-import type { Glyph, TextLine, TextRun } from './text'
+import { isLevel, type Glyph, type TextLine, type TextRun } from './text'
 
 /**
  * A row of a page as the eye reads it, for Search & Redact (docs/decisions.md §157). A line of Arabic
@@ -31,7 +31,7 @@ interface Word {
 
 /** Lines that stand side by side at one height with no more than a word's space between them, by their place in `lines`. */
 function rowsOf(lines: TextLine[]): number[][] {
-  const order = lines.map((_l, i) => i).filter((i) => lines[i]!.glyphs.length)
+  const order = lines.map((_l, i) => i).filter((i) => lines[i]!.glyphs.length && isLevel(lines[i]!))
   order.sort((a, b) => lines[a]!.box[0] - lines[b]!.box[0])
   const rows: number[][] = []
   for (const i of order) {

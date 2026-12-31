@@ -225,21 +225,40 @@ function drawsName(page: mupdf.PDFObject, xobj: mupdf.PDFObject, name: string): 
 
 const PAINTS = new Set(['Tj', 'TJ', "'", '"', 'Do', 'EI', 'sh', 'f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*'])
 
-/** Takes out every soft mask nothing is drawn through any more; `masks` are the graphics states that set one. */
-function withoutIdleMasks(source: string, masks: Set<string>, last: boolean): { text: string; count: number } {
+const FILL_COLOUR = new Set(['g', 'rg', 'k', 'cs', 'sc', 'scn'])
+const LINE_COLOUR = new Set(['G', 'RG', 'K', 'CS', 'SC', 'SCN'])
+
+/**
+ * Takes out every soft mask nothing is drawn through any more, and every pattern chosen that nothing
+ * is painted with (MuPDF 1.28.6 leaves the choice where it takes the drawing); `masks` are the
+ * graphics states that set a mask.
+ */
+function withoutIdle(source: string, masks: Set<string>, last: boolean): { text: string; count: number } {
   const cuts: Array<[number, number]> = []
-  const levels: Array<Array<[number, number]>> = [[]]
+  const levels: Array<Array<[number, number, Set<string>?]>> = [[]]
   const ts = tokens(source)
+  let operands = 0
   ts.forEach((t, k) => {
     if (t.kind !== 'op') return
+    const from = operands
+    operands = k + 1
     const name = ts[k - 1]
+    const side = FILL_COLOUR.has(t.value) ? FILL_COLOUR : LINE_COLOUR.has(t.value) ? LINE_COLOUR : null
+    if (side) {
+      // Another colour in its place, with nothing painted since.
+      const level = levels.at(-1)!
+      cuts.push(...level.filter((e) => e[2] === side).map(([a, b]): [number, number] => [a, b]))
+      levels[levels.length - 1] = level.filter((e) => e[2] !== side)
+      if (/^scn$/i.test(t.value) && k > from && name!.value.startsWith('/')) levels.at(-1)!.push([ts[from]!.start, t.end, side])
+      return
+    }
     if (t.value === 'q') levels.push([])
     else if (t.value === 'Q') {
-      if (levels.length > 1) cuts.push(...levels.pop()!)
+      if (levels.length > 1) cuts.push(...levels.pop()!.map(([a, b]): [number, number] => [a, b]))
     } else if (t.value === 'gs' && name && masks.has(name.value.slice(1))) levels.at(-1)!.push([name.start, t.end])
     else if (PAINTS.has(t.value)) levels.forEach((l) => (l.length = 0))
   })
-  if (last) cuts.push(...levels.flat())
+  if (last) cuts.push(...levels.flat().map(([a, b]): [number, number] => [a, b]))
   let text = source
   for (const [a, b] of cuts.sort((x, y) => y[0] - x[0])) text = `${text.slice(0, a)} ${text.slice(b)}`
   return { text, count: cuts.length }
@@ -277,8 +296,8 @@ export function dropUnused(doc: PdfDoc, pageIndex: number): void {
         else if (form.isIndirect() && !seen.has(form.asIndirect())) {
           seen.add(form.asIndirect())
           const masks = masksOf(own)
-          if (masks.size) {
-            const { text: tidied, count: n } = withoutIdleMasks(read(), masks, true)
+          if (masks.size || own.get('Pattern').isDictionary()) {
+            const { text: tidied, count: n } = withoutIdle(read(), masks, true)
             if (n) form.writeStream(Buffer.from(tidied, 'latin1'))
           }
           tidy(form, own, read, depth + 1)
@@ -306,7 +325,7 @@ export function dropUnused(doc: PdfDoc, pageIndex: number): void {
   const own = page.getInheritable('Resources')
   const masks = masksOf(own)
   let at = 0
-  if (masks.size) rewriteContents(doc, pageIndex, (source) => withoutIdleMasks(source, masks, ++at === count && count === 1))
+  if (masks.size || (own.isDictionary() && own.get('Pattern').isDictionary())) rewriteContents(doc, pageIndex, (source) => withoutIdle(source, masks, ++at === count && count === 1))
   tidy(page, own, () => latin1(contentText(page)), 0)
 }
 

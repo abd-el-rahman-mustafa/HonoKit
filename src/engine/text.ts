@@ -440,6 +440,13 @@ function glyphAt(line: TextLine, x: number): number {
   return best
 }
 
+/** Whether a line runs straight across the page as shown, so that a box holds it and nothing else. */
+export function isLevel(line: TextLine): boolean {
+  const middles = line.glyphs.filter((g) => g.c.trim()).map((g) => (g.box[1] + g.box[3]) / 2)
+  // (Of a line written sideways, a letter is all of its height that one letter takes.)
+  return !middles.length || Math.max(...middles) - Math.min(...middles) < Math.min(...line.glyphs.map((g) => g.box[3] - g.box[1])) * 0.5
+}
+
 const isSpace = (c: string): boolean => /\s/.test(c)
 
 /** The characters between two points: from line `la`, character `ga`, to line `lb`, character `gb`. */

@@ -127,7 +127,7 @@ function paragraph(b: ParagraphBlock, pageBreakBefore = false): Paragraph {
     ...(b.list === 'bullet' ? { bullet: { level: 0 } } : {}),
     ...(indent && b.list !== 'bullet' ? { indent } : {}),
     spacing: { after: twips(b.heading ? 6 : 4), ...(b.lineHeight > 1.35 ? { line: Math.round((b.lineHeight / 1.2) * 240) } : {}) },
-    pageBreakBefore
+    ...(pageBreakBefore ? { pageBreakBefore } : {})
   })
 }
 
@@ -145,7 +145,7 @@ function picture(b: PictureBlock, contentWidth: number, pageWidth: number, pageB
     alignment: centred ? AlignmentType.CENTER : AlignmentType.START,
     bidirectional: rtl,
     children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: pixels(w), height: pixels(h) } })],
-    pageBreakBefore
+    ...(pageBreakBefore ? { pageBreakBefore } : {})
   })
 }
 

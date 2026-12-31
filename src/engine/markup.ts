@@ -4,7 +4,7 @@ import { PdfError } from './errors'
 import { adoptFreeText, moveDrawn, recalled, reviseDrawn, touch } from './drawnMarkup'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { covered, joined, sameLine, without } from './markquads'
-import { extractLines, selectRange, selectText, type TextLine } from './text'
+import { extractLines, isLevel, selectRange, selectText, type TextLine } from './text'
 import { pageUnit } from './upright'
 
 /**
@@ -211,12 +211,6 @@ function withPage<T>(bytes: Uint8Array, pageIndex: number, password: string | un
   }
 }
 
-/** Whether a line runs straight across the page as shown, so that a box holds it and nothing else. */
-function level(line: TextLine): boolean {
-  const middles = line.glyphs.filter((g) => g.width >= 0.01).map((g) => (g.box[1] + g.box[3]) / 2)
-  return Math.max(...middles) - Math.min(...middles) < (line.box[3] - line.box[1]) * 0.3
-}
-
 /**
  * Exactly the letters the selection shows (§161). MuPDF's own answer began one letter late when the
  * drag began past the middle of a letter, and it counts Arabic-Indic digits from right to left
@@ -228,7 +222,7 @@ function selectedQuads(lines: TextLine[], from: Point, to: Point): mupdf.Quad[] 
   if (!range) return null
   const chosen = lines.slice(range.la, range.lb + 1).filter((l) => l.glyphs.length)
   const on = ([x, y]: Point): boolean => chosen.some(({ box: b }) => x >= b[0] - 12 && x <= b[2] + 12 && y >= b[1] - 1 && y <= b[3] + 1)
-  if (!chosen.every(level) || !on(from) || !on(to)) return null
+  if (!chosen.every(isLevel) || !on(from) || !on(to)) return null
   const boxes = selectText(lines, from, to)?.boxes ?? []
   return boxes.length ? boxes.map(([x0, y0, x1, y1]) => [x0, y0, x1, y0, x0, y1, x1, y1]) : null
 }
