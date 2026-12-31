@@ -149,7 +149,7 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
   const first = selection?.boxes[0]
   /** Above what it belongs to, or below it at the top of the page; its right end kept on the page. */
   const barPlace = (b: Box, bottom = b[3]): React.CSSProperties => ({
-    left: `max(0px, min(${b[0] * scale}px, 100% - 320px))`,
+    left: `max(0px, min(${b[0] * scale}px, 100% - 340px))`,
     top: b[1] * scale > 48 ? b[1] * scale - 42 : bottom * scale + 8
   })
   return (
