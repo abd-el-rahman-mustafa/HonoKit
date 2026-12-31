@@ -4,22 +4,25 @@ import { free, mupdf, openPdf, saveBytes, SAVE_FINAL, type PdfDoc } from './mupd
  * Making a PDF smaller: recompress large images, then let MuPDF drop unused and
  * duplicate objects and compress every stream.
  *
- * The levels cap an image's longest side and set its JPEG quality. That is
- * cruder than targeting an effective resolution (dpi at the size it is drawn
- * at), and is documented as such; it never enlarges anything and it only
- * replaces an image when the result is actually smaller.
+ * The levels set a resolution and a JPEG quality. The resolution is that of the picture where it is
+ * drawn largest (docs/decisions.md §160): a cap on its pixels alone left a newspaper page at 82 ppi
+ * where an A4 one had 154. Nothing is ever enlarged, and an image is only replaced when the result
+ * is actually smaller.
  */
 
 export type CompressLevel = 'low' | 'medium' | 'high'
 
-const LEVELS: Record<CompressLevel, { maxSide: number; quality: number }> = {
-  low: { maxSide: 3200, quality: 85 },
-  medium: { maxSide: 1800, quality: 72 },
-  high: { maxSide: 1200, quality: 55 }
+const LEVELS: Record<CompressLevel, { ppi: number; quality: number }> = {
+  low: { ppi: 200, quality: 85 },
+  medium: { ppi: 150, quality: 72 },
+  high: { ppi: 100, quality: 55 }
 }
 
 /** Images with fewer pixels than this are left alone; recompressing them gains nothing worth the loss. */
 const MIN_PIXELS = 40_000
+
+/** A picture only a little finer than the level asks keeps its pixels: resampling it would soften it for next to nothing. */
+const WORTH_RESIZING = 0.9
 
 export interface CompressResult {
   bytes: Uint8Array
@@ -99,8 +102,46 @@ function discardUnused(doc: PdfDoc): void {
   }
 }
 
+const pixelsKey = (width: number, height: number): string => `${width}x${height}`
+
+/**
+ * The largest size, in points, at which pictures of each size in pixels are drawn on the pages, comments
+ * and forms included. MuPDF does not say which object a drawn picture is, so those with the same
+ * pixels share the largest use: one may keep more than it needs, none is left with less. Null when
+ * a page could not be read, as a picture could then be drawn larger there.
+ */
+function drawnSizes(doc: PdfDoc): Map<string, [number, number]> | null {
+  const sizes = new Map<string, [number, number]>()
+  const device = new mupdf.Device({
+    fillImage: (image, [a, b, c, d]) => {
+      const key = pixelsKey(image.getWidth(), image.getHeight())
+      const [w, h] = sizes.get(key) ?? [0, 0]
+      sizes.set(key, [Math.max(w, Math.hypot(a, b)), Math.max(h, Math.hypot(c, d))])
+      free(image)
+    }
+  })
+  try {
+    const count = doc.countPages()
+    for (let i = 0; i < count; i++) {
+      const page = doc.loadPage(i)
+      try {
+        page.run(device, mupdf.Matrix.identity)
+      } finally {
+        free(page)
+      }
+    }
+    device.close()
+    return sizes
+  } catch {
+    return null
+  } finally {
+    free(device)
+  }
+}
+
 function recompressImages(doc: PdfDoc, level: CompressLevel): number {
-  const { maxSide, quality } = LEVELS[level]
+  const { ppi, quality } = LEVELS[level]
+  const drawn = drawnSizes(doc)
   const total = doc.countObjects()
   const keep = protectedObjects(doc)
   let replaced = 0
@@ -143,8 +184,10 @@ function recompressImages(doc: PdfDoc, level: CompressLevel): number {
         free(pixmap, image)
         continue
       }
-      const scale = Math.min(1, maxSide / Math.max(w0, h0))
-      if (scale < 1) {
+      // The pixels the level asks for at the size drawn. One drawn on no page (a hidden layer's) keeps its own.
+      const size = drawn?.get(pixelsKey(w0, h0))
+      const scale = size ? Math.max((size[0] / 72) * (ppi / w0), (size[1] / 72) * (ppi / h0)) : 1
+      if (scale < WORTH_RESIZING) {
         const w = Math.max(1, Math.round(w0 * scale))
         const h = Math.max(1, Math.round(h0 * scale))
         const target = new mupdf.Pixmap(cs, [0, 0, w, h], false)
