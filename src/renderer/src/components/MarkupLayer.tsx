@@ -2,10 +2,12 @@ import clsx from 'clsx'
 import { MessageSquareText, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MarkupInfo, TextLineInfo } from '@shared/ipc'
+import { marksWith } from '@shared/marks'
 import type { OpInput } from '@shared/ops'
 import { smoothStroke } from '@shared/smooth'
 import { apply, updateView, useStore, useT, type DocView } from '../store'
-import { area, dragMove, follow, inside, pageKeysBusy, px, type Box, type Guide } from './editGeometry'
+import { area, closeBoxes, dragMove, follow, inside, pageKeysBusy, px, type Box, type Guide } from './editGeometry'
+import { MARK_ROW, MarkBar } from './MarkBar'
 import { MiniButton } from './PictureEdit'
 
 /**
@@ -85,6 +87,10 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
   const [marks, setMarks] = useState<MarkupInfo[]>([])
   const [lines, setLines] = useState<TextLineInfo[]>([])
   const selected = view.markSel?.page === page ? (marks.find((m) => m.index === view.markSel!.index) ?? null) : null
+  /** Every mark on the same text as the selected one, the topmost first (docs/decisions.md §165). */
+  const together = selected?.lines ? marksWith(marks, selected) : []
+  /** Selected once the page's marks are read again after a change to it, or to another on the same text. */
+  const next = useRef<MarkupInfo | null>(null)
   const setSelected = (m: MarkupInfo | null): void => updateView(info.id, { markSel: m ? { page, index: m.index } : null })
   /** A comment being written: a new sticky note at a point, or an existing note's text. */
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -101,7 +107,11 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
     if (!visible) return
     let cancelled = false
     void window.api.pageMarkups(info.id, page).then((r) => {
-      if (!cancelled && r.ok) setMarks(r.value)
+      if (cancelled || !r.ok) return
+      setMarks(r.value)
+      const left = next.current
+      next.current = null
+      if (left) setSelected(r.value.find((m) => m.kind === left.kind && m.colour === left.colour && closeBoxes(m.box, left.box)) ?? null)
     })
     if (editTool === 'highlight')
       void window.api.pageText(info.id, page).then((r) => {
@@ -113,6 +123,7 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
   }, [visible, editTool, info.id, info.revision, page])
 
   const remove = (m: MarkupInfo): void => {
+    next.current = together.find((k) => k.index !== m.index) ?? null
     setSelected(null)
     void apply(info.id, { op: 'changeMarkup', page, index: m.index, box: m.box, change: { kind: 'delete' } }, t('deleteMarkup'))
   }
@@ -123,7 +134,7 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
       if (pageKeysBusy()) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
-        remove(selected)
+        remove(together[0] ?? selected)
       } else if (e.key === 'Escape') setSelected(null)
     }
     window.addEventListener('keydown', key)
@@ -171,8 +182,10 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
     else if (text) void apply(info.id, { op: 'markup', page, markup: { kind: 'note', at: draft.at, text, colour: markStyle.note } }, t('addComment'))
   }
 
-  const recolour = (m: MarkupInfo, colour: string): void =>
+  const recolour = (m: MarkupInfo, colour: string): void => {
+    if (selected) next.current = m.index === selected.index ? { ...m, colour } : selected
     void apply(info.id, { op: 'changeMarkup', page, index: m.index, box: m.box, change: { kind: 'revise', colour } }, t('changeColour'))
+  }
 
   const onDown = (e: React.MouseEvent): void => {
     if (e.button !== 0) return
@@ -366,21 +379,27 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
         >
           {!moving && (
             <div
-              className={clsx('pointer-events-auto absolute flex cursor-default items-center gap-0.5 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg', selected.box[1] * scale > 44 ? 'bottom-full mb-2' : 'top-full mt-2')}
+              className={clsx('pointer-events-auto absolute flex cursor-default items-center gap-0.5 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg', selected.box[1] * scale > 44 + Math.max(0, together.length - 1) * MARK_ROW ? 'bottom-full mb-2' : 'top-full mt-2')}
               style={{ left: 0 }}
               dir="ltr"
               onMouseDown={(e) => e.stopPropagation()}
             >
-              {WRITTEN.has(selected.kind) && (
-                <MiniButton label={selected.kind === 'note' ? t('editComment') : t('editText')} onClick={() => editText(selected)}>
-                  <MessageSquareText size={15} />
-                </MiniButton>
+              {together.length > 0 ? (
+                <MarkBar marks={together} onColour={recolour} onRemove={remove} />
+              ) : (
+                <>
+                  {WRITTEN.has(selected.kind) && (
+                    <MiniButton label={selected.kind === 'note' ? t('editComment') : t('editText')} onClick={() => editText(selected)}>
+                      <MessageSquareText size={15} />
+                    </MiniButton>
+                  )}
+                  <ColourDots colours={MARK_COLOURS} value={selected.colour} label={t('changeColour')} onPick={(c) => recolour(selected, c)} />
+                  <span className="mx-0.5 h-5 w-px bg-line" />
+                  <MiniButton label={`${t('delete')} (Del)`} onClick={() => remove(selected)}>
+                    <Trash2 size={15} />
+                  </MiniButton>
+                </>
               )}
-              <ColourDots colours={selected.kind === 'highlight' ? HIGHLIGHT_COLOURS : MARK_COLOURS} value={selected.colour} label={t('changeColour')} onPick={(c) => recolour(selected, c)} />
-              <span className="mx-0.5 h-5 w-px bg-line" />
-              <MiniButton label={`${t('delete')} (Del)`} onClick={() => remove(selected)}>
-                <Trash2 size={15} />
-              </MiniButton>
             </div>
           )}
         </div>
@@ -403,7 +422,7 @@ export function ColourDots({ colours, value, label, onPick }: { colours: string[
       aria-pressed={value?.toLowerCase() === c}
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onPick(c)}
-      className={clsx('mx-0.5 h-5 w-5 shrink-0 rounded-full border', value?.toLowerCase() === c ? 'border-ink ring-2 ring-accent' : 'border-black/10')}
+      className={clsx('mx-0.5 h-5 w-5 shrink-0 rounded-full border', value?.toLowerCase() === c ? 'border-ink ring-2 ring-accent' : 'border-ink/30')}
       style={{ background: c }}
     />
   ))

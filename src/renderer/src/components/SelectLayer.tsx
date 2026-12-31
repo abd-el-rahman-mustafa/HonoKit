@@ -1,10 +1,12 @@
-import { Copy, Eraser, Highlighter, SquarePen, Strikethrough, Trash2, Underline } from 'lucide-react'
+import { Copy, Eraser, Highlighter, SquarePen, Strikethrough, Underline } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MarkupInfo, PageLink } from '@shared/ipc'
+import { marksAt, overlap } from '@shared/marks'
 import { apply, copyDocumentText, goToDestination, openTool, openWebLink, updateView, useT, type DocView } from '../store'
 import { openMenu } from './ContextMenu'
-import { inside, pageKeysBusy, px, type Box } from './editGeometry'
-import { ColourDots, HIGHLIGHT_COLOURS, MARK_COLOURS } from './MarkupLayer'
+import { pageKeysBusy, px, type Box } from './editGeometry'
+import { MARK_ROW, MarkBar } from './MarkBar'
+import { ColourDots, HIGHLIGHT_COLOURS } from './MarkupLayer'
 import { pageEntries } from './menus'
 import { MiniButton } from './PictureEdit'
 
@@ -14,7 +16,7 @@ import { MiniButton } from './PictureEdit'
  * highlight, underline or strike it through, or edit it. The selection comes from the
  * engine, so Arabic is selected and copied in reading order (docs/decisions.md §33).
  * The highlight's colours are on that toolbar; over marked text there is a button that takes the
- * marks off, and a click on a mark offers its colours and Delete (§161).
+ * marks off (§161), and a click on marked text offers the colours and Delete of every mark there (§165).
  *
  * Links work here too, as with Acrobat's hand and select tools: over a link to a page of this
  * document the pointer is a hand and a click (not a drag) goes there. A link to a web address
@@ -31,15 +33,17 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
   const [hover, setHover] = useState<PageLink | null>(null)
   // The highlights, underlines and strike-throughs of this page, read when they may be needed.
   const [marks, setMarks] = useState<MarkupInfo[]>([])
-  const [mark, setMark] = useState<MarkupInfo | null>(null)
+  /** Where marked text was clicked, and the marks there as they were at a revision: only those may be changed. */
+  const [spot, setSpot] = useState<[number, number] | null>(null)
+  const [here, setHere] = useState<{ revision: number; marks: MarkupInfo[] } | null>(null)
   const readMarks = async (): Promise<MarkupInfo[]> => {
     const r = await window.api.pageMarkups(info.id, page)
     return r.ok ? r.value.filter((m) => m.lines?.length) : []
   }
   const selecting = !!selection && !dragging
   useEffect(() => {
-    setMark(null)
     if (!selecting) return
+    setSpot(null)
     let gone = false
     void readMarks().then((m) => !gone && setMarks(m))
     return () => {
@@ -47,6 +51,21 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selecting, info.id, info.revision, page])
+  // Read again after every change, so the bar stays with the marks that are left.
+  useEffect(() => {
+    if (!spot) return setHere(null)
+    let gone = false
+    void readMarks().then((all) => {
+      if (gone) return
+      const found = marksAt(all, spot)
+      if (found.length) setHere({ revision: info.revision, marks: found })
+      else setSpot(null)
+    })
+    return () => {
+      gone = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spot, info.id, info.revision, page])
   const marked = selection ? marks.some((m) => m.lines!.some((l) => selection.boxes.some((b) => overlap(l, b)))) : false
   const linkAt = (p: [number, number]): PageLink | null => links.find((l) => p[0] >= l.box[0] && p[0] <= l.box[2] && p[1] >= l.box[1] && p[1] <= l.box[3]) ?? null
 
@@ -74,7 +93,7 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
         if (latest !== to) ask(latest)
       })
     }
-    setMark(null)
+    setSpot(null)
     if (unit === 'char') updateView(info.id, { selection: null })
     else ask(start)
     setDragging(true)
@@ -96,10 +115,7 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
       } else if (link?.uri) {
         updateView(info.id, { selection: null })
         void openWebLink(link.uri)
-      } else {
-        // On a mark: its colours and Delete. The topmost, as it is the one seen.
-        void readMarks().then((all) => setMark(all.findLast((k) => k.lines!.some((l) => inside(l, { x: start[0], y: start[1] }, 0))) ?? null))
-      }
+      } else setSpot(start)
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -115,17 +131,17 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
   }, [selection, info.id])
 
   const change = (m: MarkupInfo, to: { kind: 'delete' } | { kind: 'revise'; colour: string }): void => {
-    setMark(null)
+    if (here?.revision !== info.revision) return
     void apply(info.id, { op: 'changeMarkup', page, index: m.index, box: m.box, change: to }, t(to.kind === 'delete' ? 'deleteMarkup' : 'changeColour'))
   }
   useEffect(() => {
-    if (!mark) return
+    if (!here) return
     const key = (e: KeyboardEvent): void => {
       if (pageKeysBusy()) return
-      if (e.key === 'Escape') setMark(null)
+      if (e.key === 'Escape') setSpot(null)
       else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
-        change(mark, { kind: 'delete' })
+        change(here.marks[0]!, { kind: 'delete' })
       }
     }
     window.addEventListener('keydown', key)
@@ -148,10 +164,14 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
 
   const first = selection?.boxes[0]
   /** Above what it belongs to, or below it at the top of the page; its right end kept on the page. */
-  const barPlace = (b: Box, bottom = b[3]): React.CSSProperties => ({
-    left: `max(0px, min(${b[0] * scale}px, 100% - 340px))`,
-    top: b[1] * scale > 48 ? b[1] * scale - 42 : bottom * scale + 8
-  })
+  const barPlace = (b: Box, bottom = b[3], rows = 1): React.CSSProperties => {
+    const more = (rows - 1) * MARK_ROW
+    return {
+      left: `max(0px, min(${b[0] * scale}px, 100% - 340px))`,
+      top: b[1] * scale > 48 + more ? b[1] * scale - 42 - more : bottom * scale + 8
+    }
+  }
+  const around = here && !selection ? here.marks.map((m) => m.box).reduce<Box>((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])], here.marks[0]!.box) : null
   return (
     <div
       ref={layer}
@@ -226,33 +246,22 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
           </MiniButton>
         </div>
       )}
-      {mark && !selection && (
+      {here && around && (
         <>
-          <div className="pointer-events-none absolute rounded-[2px] outline-2 outline-[var(--focus)] outline-dashed" style={px(mark.box, scale)} />
+          <div className="pointer-events-none absolute rounded-[2px] outline-2 outline-[var(--focus)] outline-dashed" style={px(around, scale)} />
           <div
-            className="absolute z-20 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg"
-            style={barPlace(mark.box)}
+            className="absolute z-20 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg"
+            style={barPlace(around, around[3], here.marks.length)}
             dir="ltr"
             onMouseDown={(e) => e.stopPropagation()}
             data-mark-toolbar=""
           >
-            <ColourDots colours={mark.kind === 'highlight' ? HIGHLIGHT_COLOURS : MARK_COLOURS} value={mark.colour} label={t('changeColour')} onPick={(c) => change(mark, { kind: 'revise', colour: c })} />
-            <span className="mx-0.5 h-5 w-px bg-line" />
-            <MiniButton label={`${t('removeMark')} (Del)`} onClick={() => change(mark, { kind: 'delete' })}>
-              <Trash2 size={15} />
-            </MiniButton>
+            <MarkBar marks={here.marks} onColour={(m, colour) => change(m, { kind: 'revise', colour })} onRemove={(m) => change(m, { kind: 'delete' })} />
           </div>
         </>
       )}
     </div>
   )
-}
-
-/** Whether two stretches of text are on one line and share some of it (not two lines that touch). */
-function overlap(a: Box, b: Box): boolean {
-  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
-  const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1])
-  return w > 1 && h > Math.min(a[3] - a[1], b[3] - b[1]) * 0.5
 }
 
 /** The links of a page, read once it comes near the view, and again after each change. */
