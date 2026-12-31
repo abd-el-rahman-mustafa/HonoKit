@@ -1,6 +1,7 @@
 import { PdfError } from './errors'
 import { keepFieldDefaults } from './formfonts'
-import { free, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
+import { beforeRemoving, letGo } from './gonepages'
+import { free, mupdf, newPdf, openPdf, rightsOf, SAVE_FINAL, saveBytes, type PdfDoc } from './mupdf'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
 
 /**
@@ -57,9 +58,11 @@ export function deletePages(bytes: Uint8Array, pages: number[], password?: strin
  *
  * Done in place with MuPDF's rearrangePages rather than by copying pages into a
  * new document: a copy loses the document's bookmarks, form fields and everything
- * else that lives outside the pages (test/pages.test.ts checks both survive).
+ * else that lives outside the pages (test/pages.test.ts checks both survive). Nothing leads to a
+ * removed page afterwards (§159), so saving with `SAVE_FINAL` leaves it out of the file; between
+ * edits, `options` stays the quick save, which keeps what nothing leads to.
  */
-export function keepPages(bytes: Uint8Array, pages: number[], password?: string): Uint8Array {
+export function keepPages(bytes: Uint8Array, pages: number[], password?: string, options?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
     assertPages(doc, pages)
@@ -67,14 +70,14 @@ export function keepPages(bytes: Uint8Array, pages: number[], password?: string)
     const acroForm = root.get('AcroForm')
     const catalog: Array<[string, mupdf.PDFObject]> = []
     root.forEach((value, key) => catalog.push([String(key), value]))
-    const before = Array.from({ length: doc.countPages() }, (_, i) => doc.findPage(i).asIndirect())
+    const before = beforeRemoving(doc, pages)
     doc.rearrangePages(pages)
     separateRepeats(doc)
     restoreFormFields(doc, acroForm)
-    restoreCatalog(doc, catalog, pages, before)
+    letGo(doc, before, restoreCatalog(doc, catalog, pages, before.pages))
     // The output intent, Info and XMP stay (§82); a PDF/UA or PDF/A-a claim goes with the last tagged content.
     withdrawClaims(doc, { untagged: catalog.some(([k]) => k === 'StructTreeRoot') && doc.getTrailer().get('Root').get('StructTreeRoot').isNull() })
-    return saveBytes(doc)
+    return saveBytes(doc, options)
   } finally {
     free(doc)
   }
@@ -358,9 +361,10 @@ function relabel(doc: PdfDoc, labels: mupdf.PDFObject, order: number[]): mupdf.P
 /**
  * The structure tree (tagged PDF) after pages were removed: elements whose content lay only on
  * removed pages go, with their entries in the parent tree and the ID tree, so the removed pages are
- * not kept in the file through them. Returns false when nothing is left.
+ * not kept in the file through them. `any` is false when nothing is left; `removed` are the elements
+ * that went, by object number.
  */
-function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): boolean {
+function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): { any: boolean; removed: number[] } {
   const kept = new Set<number>()
   const visited = new Set<number>()
   const onGone = (pg: number | null): boolean => pg !== null && gone.has(pg)
@@ -445,16 +449,18 @@ function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): 
     idTree.put('Names', names)
     tree.put('IDTree', idTree)
   }
-  return any !== false
+  return { any: any !== false, removed: [...visited].filter((n) => !kept.has(n)) }
 }
 
 /**
  * MuPDF's rearrangePages rebuilds the catalogue with little more than the page tree: page labels,
  * the structure tree (tagged PDF), the document's language, viewer preferences, mark info, open
  * action and so on were lost on every keep, delete, reorder, extract, split or duplicate. Put
- * them back, adjusted to the new page order; what points at a removed page is dropped.
+ * them back, adjusted to the new page order; what points at a removed page is dropped. Returns the
+ * structure elements that went with the pages.
  */
-function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, order: number[], before: number[]): void {
+function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, order: number[], before: number[]): number[] {
+  let elements: number[] = []
   const root = doc.getTrailer().get('Root')
   const now = new Set(Array.from({ length: doc.countPages() }, (_, i) => doc.findPage(i).asIndirect()))
   const gone = new Set(before.filter((n) => !now.has(n)))
@@ -468,9 +474,12 @@ function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, 
         if (labels) root.put(key, labels)
         break
       }
-      case 'StructTreeRoot':
-        if (gone.size === 0 || pruneStructure(doc, value, gone)) root.put(key, value)
+      case 'StructTreeRoot': {
+        const left = gone.size === 0 ? { any: true, removed: [] } : pruneStructure(doc, value, gone)
+        elements = left.removed
+        if (left.any) root.put(key, value)
         break
+      }
       case 'OpenAction':
         if (!onRemovedPage(value, gone)) root.put(key, value)
         break
@@ -510,6 +519,7 @@ function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, 
   const old = catalog.find(([k]) => k === 'Names')?.[1]
   const names = root.get('Names')
   if (old && old.isDictionary() && names.isDictionary()) old.forEach((tree, name) => name !== 'Dests' && names.get(String(name)).isNull() && names.put(String(name), tree))
+  return elements
 }
 
 /** True when a destination or GoTo action leads to a page that was removed. */
@@ -1016,14 +1026,17 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
   }
 }
 
-/** Splits into one document per range; a range is an inclusive [from, to] pair of zero-based pages. */
+/**
+ * Splits into one document per range; a range is an inclusive [from, to] pair of zero-based pages.
+ * The parts are written to disk as they are, so each is saved without the pages it does not have.
+ */
 export function splitByRanges(bytes: Uint8Array, ranges: Array<[number, number]>, password?: string): Uint8Array[] {
   const src = openPdf(bytes, password)
   const total = src.countPages()
   free(src)
   return ranges.map(([from, to]) => {
     if (from < 0 || to >= total || from > to) throw new PdfError('bad-arguments', `Range ${from + 1}–${to + 1} is not valid (the document has ${total} pages).`)
-    return keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password)
+    return keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password, SAVE_FINAL)
   })
 }
 
