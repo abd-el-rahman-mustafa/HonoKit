@@ -1,5 +1,5 @@
 import { PdfError } from './errors'
-import { daOfObject, drawAllFields, drawTextField, fieldFlags, FF_PASSWORD } from './fielddraw'
+import { choiceText, choicesOf, chosenOf, daOfObject, drawAllFields, drawChoiceField, drawTextField, fieldFlags, FF_PASSWORD } from './fielddraw'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { defaultFieldText } from './passwordfields'
 import { compacted } from './sharing'
@@ -8,10 +8,8 @@ import { pageUnit, shownTurn } from './upright'
 
 /**
  * Filling in PDF forms (AcroForm) (docs/decisions.md §47): text fields, checkboxes, radio
- * buttons, drop-down and list boxes. MuPDF sets the values and draws checkboxes, radios and
- * choices; a text field's look is drawn by us — MuPDF's own drawing cannot shape Arabic
- * (tested: nothing shows) — with the field's size, colour and alignment, and wrapping for a
- * multi-line field.
+ * buttons, drop-down and list boxes. MuPDF sets texts, checkboxes and radios; the look of a text,
+ * drop-down or list is drawn by us (fielddraw.ts).
  */
 
 type Box = [number, number, number, number]
@@ -25,10 +23,13 @@ export interface FormField {
   name: string
   kind: FieldKind
   box: Box
+  /** The text; for a drop-down or list, the label of what is chosen. */
   value: string
   /** Checkbox or radio button: this one is on. */
   checked: boolean
+  /** The labels of a drop-down's or list's choices, and which are chosen, by position: two may read the same. */
   options: string[]
+  chosen: number[]
   multiline: boolean
   readOnly: boolean
   required: boolean
@@ -61,15 +62,17 @@ export function formFields(doc: PdfDoc, pageIndex?: number): FormField[] {
         const kind = kindOf(w)
         const flags = w.getFieldFlags()
         const r = w.getRect()
+        const choices = kind === 'combo' || kind === 'list' ? choicesOf(w.getObject()) : []
         out.push({
           page: p,
           index,
           name: w.getName(),
           kind,
           box: [r[0], r[1], r[2], r[3]],
-          value: kind === 'checkbox' || kind === 'radio' ? '' : w.getValue(),
+          value: kind === 'checkbox' || kind === 'radio' ? '' : kind === 'combo' || kind === 'list' ? choiceText(w.getObject(), choices) : w.getValue(),
           checked: kind === 'checkbox' || kind === 'radio' ? isOn(w) : false,
-          options: kind === 'combo' || kind === 'list' ? w.getOptions() : [],
+          options: choices.map((c) => c.label),
+          chosen: choices.length > 0 ? chosenOf(w.getObject(), choices).positions : [],
           multiline: kind === 'text' && w.isMultiline(),
           readOnly: (flags & mupdf.PDFWidget.FIELD_IS_READ_ONLY) !== 0,
           required: (flags & mupdf.PDFWidget.FIELD_IS_REQUIRED) !== 0,
@@ -290,13 +293,42 @@ function refuseDynamicXfa(doc: PdfDoc): void {
     throw Object.assign(new PdfError('unsupported', 'This is a dynamic XFA form (Adobe LiveCycle). Its pages can only be shown and filled in Adobe Acrobat or Adobe Reader.'), { key: 'xfa.dynamic' })
 }
 
-export type FieldValue = { page: number; index: number; value: string | boolean }
+/** `value` for a drop-down or list: the choice's position, or its words. */
+export type FieldValue = { page: number; index: number; value: string | boolean | number }
+
+/**
+ * Chooses in a drop-down or list. The file keeps the choice's own value, not the label people read
+ * (PDF 32000 §12.7.4.4): a program reading "AE" for "United Arab Emirates" expects "AE" back. Its
+ * position goes in /I, which tells choices with one value apart; words that are none of the choices
+ * (an editable drop-down) have none.
+ */
+function choose(doc: PdfDoc, field: mupdf.PDFObject, value: string | boolean | number): void {
+  const choices = choicesOf(field)
+  let at = typeof value === 'number' ? value : choices.findIndex((c) => c.label === String(value))
+  if (at < 0) at = choices.findIndex((c) => c.code === String(value))
+  const choice = choices[at]
+  if (typeof value === 'number' && !choice) throw new PdfError('bad-arguments', 'That choice is no longer there.')
+  for (const one of [field, ...twinsOf(doc, field, 'Ch')]) {
+    one.put('V', doc.newString(choice ? choice.code : String(value)))
+    if (choice) {
+      const position = doc.newArray()
+      position.push(at)
+      one.put('I', position)
+    } else one.delete('I')
+    for (const w of widgetsOf(one)) {
+      if (numOf(w) === numOf(one)) continue
+      w.delete('V')
+      w.delete('I')
+    }
+  }
+}
 
 export async function fillForm(bytes: Uint8Array, values: FieldValue[], password?: string): Promise<Uint8Array> {
   const doc = openPdf(bytes, password)
   try {
     refuseDynamicXfa(doc)
     const drawn: Array<{ w: mupdf.PDFWidget; value: string; da: string; others: Array<{ obj: mupdf.PDFObject; da: string }> }> = []
+    const chosen: Array<{ obj: mupdf.PDFObject; list: boolean }> = []
     const pages: mupdf.PDFPage[] = []
     /** Widgets drawn by us from their new value. */
     const done = new Set<number>()
@@ -312,7 +344,10 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
         if (kind === 'checkbox' || kind === 'radio') {
           if (isOn(w) !== Boolean(v.value)) w.toggle()
         } else if (kind === 'combo' || kind === 'list') {
-          w.setChoiceValue(String(v.value))
+          const field = fieldOf(w.getObject())
+          choose(doc, field, v.value)
+          for (const one of [field, ...twinsOf(doc, field, 'Ch')]) for (const obj of widgetsOf(one)) chosen.push({ obj, list: kind === 'list' })
+          continue
         } else if (kind === 'text') {
           const max = w.getMaxLen()
           const text = max > 0 ? String(v.value).slice(0, max) : String(v.value)
@@ -337,6 +372,10 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
           drawn.push({ w, value: text, da, others })
         } else throw new PdfError('unsupported', 'This kind of field cannot be filled in here.')
         w.update()
+      }
+      for (const { obj, list } of chosen) {
+        await drawChoiceField(doc, obj, list, daOfObject(obj))
+        done.add(numOf(obj))
       }
       // After MuPDF's own update, so it does not draw over ours.
       for (const d of drawn) {
