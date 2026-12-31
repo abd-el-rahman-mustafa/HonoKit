@@ -145,6 +145,23 @@ export function isSigned(doc: PdfDoc): boolean {
   }
 }
 
+/**
+ * Usage rights (/Perms /UR3, earlier /UR) are Adobe's own signature over the file, letting Adobe
+ * Reader fill in and save the form. It holds for the bytes it was made for only: over a file written
+ * again, Reader says the document has been changed and refuses the features, where without it the
+ * form simply opens. A certification (/DocMDP) is the author's and stays (docs/decisions.md §159).
+ */
+function dropUsageRights(doc: PdfDoc): void {
+  const root = doc.getTrailer().get('Root')
+  const perms = root.isDictionary() ? root.get('Perms') : null
+  if (!perms?.isDictionary()) return
+  perms.delete('UR3')
+  perms.delete('UR')
+  let left = 0
+  perms.forEach(() => void left++)
+  if (left === 0) root.delete('Perms')
+}
+
 export function saveBytes(doc: PdfDoc, options: string = SAVE_SNAPSHOT): Uint8Array {
   // No file ever carries what someone typed into a password field (§99): every save goes through
   // here, so this is where the values go. The document in memory is the one being written.
@@ -152,6 +169,7 @@ export function saveBytes(doc: PdfDoc, options: string = SAVE_SNAPSHOT): Uint8Ar
   // A signed file is only ever appended to (decisions §53): rewriting it — compressing, renumbering,
   // object streams — changes the signed bytes and every signature in it becomes invalid.
   const incremental = isSigned(doc) && doc.canBeSavedIncrementally()
+  if (!incremental) dropUsageRights(doc)
   const buffer = doc.saveToBuffer(incremental ? 'incremental' : options)
   // asUint8Array is a view into WASM memory; copy it, then free the buffer now. Left to the
   // garbage collector, a whole file's worth of WASM memory stays taken per save, and a long
