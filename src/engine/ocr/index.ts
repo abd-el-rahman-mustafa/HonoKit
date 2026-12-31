@@ -27,6 +27,16 @@ export interface OcrOptions {
 /** Pages are read at this resolution: scans are usually 200–300 dpi, and S5 measured 150 dpi on print. */
 const DPI = 200
 
+/**
+ * The most pixels a page is read at: an A1 page still gets the full resolution and an A0 one 150 dpi.
+ * A photo saved as a page of 4000 × 3000 points was drawn at 93 million and took about 650 MB
+ * (docs/decisions.md §160).
+ */
+const MAX_PIXELS = 36_000_000
+
+/** Pixels per point a page of this size (in points, as shown) is read at. */
+export const readScale = (width: number, height: number): number => Math.min(DPI / 72, Math.sqrt(MAX_PIXELS / Math.max(1, width * height)))
+
 export async function readLine(engine: OcrEngine, line: RgbaImage, language: OcrOptions['language']): Promise<Reading> {
   if (language === 'en') return engine.read(line, 'latin')
   const arabic = await engine.read(line, 'arabic')
@@ -108,7 +118,7 @@ export async function recogniseText(bytes: Uint8Array, options: OcrOptions, pass
       if (options.signal?.aborted) throw new PdfError('cancelled', 'Cancelled.')
       progress?.(i / todo.length, `${i + 1}/${todo.length}`)
       const frame = pageFrame(doc, pageIndex)
-      const scale = DPI / 72
+      const scale = readScale(frame.width, frame.height)
       const page = doc.loadPage(pageIndex)
       const pixmap = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false, true)
       const w = pixmap.getWidth()
