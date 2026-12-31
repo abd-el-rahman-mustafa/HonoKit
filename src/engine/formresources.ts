@@ -1,5 +1,5 @@
 import type { mupdf, PdfDoc } from './mupdf'
-import { namesIn } from './redactresources'
+import { copyable, namesIn } from './redactresources'
 
 /**
  * Forms (reused drawings), soft masks and Type 3 fonts that have no /Resources of their own find
@@ -36,6 +36,10 @@ export function ownFormResources(doc: PdfDoc, pageIndex: number): number {
     const names = new Set(texts.flatMap((t) => [...namesIn(t)]))
     const out = doc.newDictionary()
     for (const [kind, dict] of kinds) {
+      if (!copyable(dict)) {
+        out.put(kind, dict)
+        continue
+      }
       const some = doc.newDictionary()
       let any = false
       dict.forEach((v, key) => {
@@ -98,6 +102,7 @@ export function ownFormResources(doc: PdfDoc, pageIndex: number): number {
   const own = copyOf(resources)
   for (const [kind, dict] of kinds) {
     if (kind !== 'XObject' && kind !== 'ExtGState' && kind !== 'Font') continue
+    if (!copyable(dict)) continue
     const next = doc.newDictionary()
     let any = false
     dict.forEach((v, key) => {

@@ -20,7 +20,7 @@ export function rowReadings(lines: TextLine[]): Array<{ line: number; readings: 
 }
 
 /** Letters and marks written right to left; digits are not. */
-const RTL = /[֐-ٟ٪-ۯۺ-ࣿיִ-﷿ﹰ-ﻼ]/
+const RTL = /[\u0590-\u065f\u066a-\u06ef\u06fa-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 
 interface Word {
   glyphs: Glyph[]

@@ -29,9 +29,12 @@ export function displayScale(view: DocView, box: { width: number; height: number
   return view.zoom * POINT
 }
 
+/** The size taken until the window's own is known. */
+const UNMEASURED = { width: 800, height: 600 }
+
 export function Viewer({ view }: { view: DocView }) {
   const scroller = useRef<HTMLDivElement>(null)
-  const [box, setBox] = useState({ width: 800, height: 600 })
+  const [box, setBox] = useState(UNMEASURED)
   const { info, search } = view
   const scale = displayScale(view, box)
 
@@ -80,6 +83,8 @@ export function Viewer({ view }: { view: DocView }) {
   // When the zoom changes: Ctrl+wheel keeps the point under the pointer where it is (as
   // Acrobat does); other zooms keep the middle of the view, and Fit page
   // shows the current page from its top.
+  // Measuring the window for the first time is no zoom: the document opened partway down its first page.
+  const measured = useRef(false)
   const lastScale = useRef(scale)
   const wheelAnchor = useRef<ZoomAnchor | null>(null)
   // The scroll position before the zoom: by the time the layout effect runs, a smaller content
@@ -87,7 +92,7 @@ export function Viewer({ view }: { view: DocView }) {
   const scrolled = useRef({ left: 0, top: 0 })
   useLayoutEffect(() => {
     const el = scroller.current
-    if (lastScale.current !== scale && el) {
+    if (measured.current && lastScale.current !== scale && el) {
       const old = lastScale.current
       const anchor =
         wheelAnchor.current ??
@@ -100,7 +105,8 @@ export function Viewer({ view }: { view: DocView }) {
       } else el.scrollTop = (tops[view.page] ?? 0) - 8
     }
     lastScale.current = scale
-  }, [scale]) // eslint-disable-line react-hooks/exhaustive-deps
+    measured.current = box !== UNMEASURED
+  }, [scale, box]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = (): void => {
     const el = scroller.current

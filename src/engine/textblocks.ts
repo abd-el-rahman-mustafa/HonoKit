@@ -99,8 +99,8 @@ export function flatBlocks(source: string, state: BlockState): { text: string; c
       state.now = { ...o.was }
     } else if (t.value in COLOURS) {
       const [side, whole] = COLOURS[t.value]!
-      // A colour in a space chosen before it needs that space written too.
-      const space = /^.*?\b(?:cs|CS)\b/s.exec(state.now[side] ?? '')?.[0] ?? ''
+      // A colour in a space chosen before it needs that space written too, whichever operator chose it.
+      const space = /^\s*(?:\/\S+\s+(?:cs|CS)|[^/]*?\s(?:g|rg|k|G|RG|K))(?=\s|$)/.exec(state.now[side] ?? '')?.[0] ?? ''
       change(side, whole ? written() : `${space} ${written()}`)
     } else if (t.value === 'Do' || t.value === 'sh') {
       // Draws, and sets nothing.

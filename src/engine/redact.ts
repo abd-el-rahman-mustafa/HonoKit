@@ -75,9 +75,10 @@ const PATTERNS: Record<RedactPattern, RegExp> = {
   // A whole run of digit groups; cardEnd finds the card in it.
   card: /\b\d(?:[\s-]?\d)*\b/g,
   date: new RegExp(
-    '\\b(?:\\d{1,2}[/.-]\\d{1,2}[/.-](?:\\d{4}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{4}[/.-](?:0?[1-9]|1[0-2])[/.-]' + `${DAY}|` +
+    // Not \b, which knows no Arabic letters: a date may start with the month.
+    '(?<!\\w)(?:\\d{1,2}[/.-]\\d{1,2}[/.-](?:\\d{4}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{4}[/.-](?:0?[1-9]|1[0-2])[/.-]' + `${DAY}|` +
       `${DAY}(?:st|nd|rd|th)?[\\s-]?(?:of |من |شهر |من شهر )?${MONTH}[.,،]?[\\s-]?(?:عام |سنة )?\\d{4}|` +
-      `${MONTH}\\.? ${DAY}(?:st|nd|rd|th)?,? \\d{4})\\b`,
+      `${MONTH}\\.? ${DAY}(?:st|nd|rd|th)?,? \\d{4})(?!\\w)`,
     'g'
   )
 }
@@ -128,7 +129,7 @@ function ibanValid(text: string): boolean {
 /** Direction marks and joiners that show nothing and Find does not fold: a name with one inside is still the name. */
 function invisible(c: string): boolean {
   const n = c.codePointAt(0) ?? 0
-  return n === 0x061c || n === 0x200e || n === 0x200f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2060 && n <= 0x2064) || (n >= 0x2066 && n <= 0x2069)
+  return n === 0x061c || (n >= 0x200b && n <= 0x200d) || n === 0xfeff || n === 0x200e || n === 0x200f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2060 && n <= 0x2064) || (n >= 0x2066 && n <= 0x2069)
 }
 
 /** A character as words are compared here, before Find's own folding: any digits, no invisible marks. */
@@ -153,7 +154,7 @@ function merged(ranges: Range[]): Range[] {
 /** A page's lines folded for the patterns alone: digits as Western, vowel marks out, spaces as one. */
 function foldForPatterns(units: string[]): { folded: string; map: number[] } {
   // Turkish İ and ı fold to i one for one (toLowerCase makes İ two characters).
-  const fold = (s: string): string => typedMarks(westernDigits(s.replace(/\u00ad/g, ''))).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
+  const fold = (s: string): string => typedMarks(plain(s.replace(/\u00ad/g, ''))).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
   // Folding drops marks, so keep a map back to the line's characters.
   const map: number[] = []
   let folded = ''
@@ -175,7 +176,8 @@ function patternRanges({ folded, map }: { folded: string; map: number[] }, patte
     if (pattern === 'card') length = cardEnd(m[0])
     if (length <= 0) continue
     if (pattern === 'iban' && !ibanValid(m[0])) continue
-    if (pattern === 'phone' && m[0].replace(/\D/g, '').length < 8) continue
+    // Seven digits are enough after a word such as "Tel", not after a country code.
+    if (pattern === 'phone' && /^(?:\+|00)/.test(m[0]) && m[0].replace(/\D/g, '').length < 8) continue
     out.push([map[m.index!]!, map[m.index! + length - 1]!])
   }
   return out

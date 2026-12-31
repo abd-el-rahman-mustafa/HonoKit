@@ -1,9 +1,10 @@
-import { Copy, Highlighter, SquarePen, Strikethrough, Underline } from 'lucide-react'
+import { Copy, Eraser, Highlighter, SquarePen, Strikethrough, Trash2, Underline } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { PageLink } from '@shared/ipc'
+import type { MarkupInfo, PageLink } from '@shared/ipc'
 import { apply, copyDocumentText, goToDestination, openTool, openWebLink, updateView, useT, type DocView } from '../store'
 import { openMenu } from './ContextMenu'
-import { pageKeysBusy, px } from './editGeometry'
+import { inside, pageKeysBusy, px, type Box } from './editGeometry'
+import { ColourDots, HIGHLIGHT_COLOURS, MARK_COLOURS } from './MarkupLayer'
 import { pageEntries } from './menus'
 import { MiniButton } from './PictureEdit'
 
@@ -12,6 +13,8 @@ import { MiniButton } from './PictureEdit'
  * word, triple click: the line); a small toolbar appears by the selection to copy it,
  * highlight, underline or strike it through, or edit it. The selection comes from the
  * engine, so Arabic is selected and copied in reading order (docs/decisions.md §33).
+ * The highlight's colours are on that toolbar; over marked text there is a button that takes the
+ * marks off, and a click on a mark offers its colours and Delete (§161).
  *
  * Links work here too, as with Acrobat's hand and select tools: over a link to a page of this
  * document the pointer is a hand and a click (not a drag) goes there. A link to a web address
@@ -26,6 +29,25 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
   const selection = view.selection?.page === page ? view.selection : null
   const links = usePageLinks(layer, info.id, info.revision, page)
   const [hover, setHover] = useState<PageLink | null>(null)
+  // The highlights, underlines and strike-throughs of this page, read when they may be needed.
+  const [marks, setMarks] = useState<MarkupInfo[]>([])
+  const [mark, setMark] = useState<MarkupInfo | null>(null)
+  const readMarks = async (): Promise<MarkupInfo[]> => {
+    const r = await window.api.pageMarkups(info.id, page)
+    return r.ok ? r.value.filter((m) => m.lines?.length) : []
+  }
+  const selecting = !!selection && !dragging
+  useEffect(() => {
+    setMark(null)
+    if (!selecting) return
+    let gone = false
+    void readMarks().then((m) => !gone && setMarks(m))
+    return () => {
+      gone = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selecting, info.id, info.revision, page])
+  const marked = selection ? marks.some((m) => m.lines!.some((l) => selection.boxes.some((b) => overlap(l, b)))) : false
   const linkAt = (p: [number, number]): PageLink | null => links.find((l) => p[0] >= l.box[0] && p[0] <= l.box[2] && p[1] >= l.box[1] && p[1] <= l.box[3]) ?? null
 
   const at = (e: { clientX: number; clientY: number }): [number, number] => {
@@ -52,6 +74,7 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
         if (latest !== to) ask(latest)
       })
     }
+    setMark(null)
     if (unit === 'char') updateView(info.id, { selection: null })
     else ask(start)
     setDragging(true)
@@ -73,6 +96,9 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
       } else if (link?.uri) {
         updateView(info.id, { selection: null })
         void openWebLink(link.uri)
+      } else {
+        // On a mark: its colours and Delete. The topmost, as it is the one seen.
+        void readMarks().then((all) => setMark(all.findLast((k) => k.lines!.some((l) => inside(l, { x: start[0], y: start[1] }, 0))) ?? null))
       }
     }
     window.addEventListener('mousemove', move)
@@ -88,15 +114,44 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
     return () => window.removeEventListener('keydown', key)
   }, [selection, info.id])
 
-  const mark = (kind: 'highlight' | 'underline' | 'strikeout'): void => {
+  const change = (m: MarkupInfo, to: { kind: 'delete' } | { kind: 'revise'; colour: string }): void => {
+    setMark(null)
+    void apply(info.id, { op: 'changeMarkup', page, index: m.index, box: m.box, change: to }, t(to.kind === 'delete' ? 'deleteMarkup' : 'changeColour'))
+  }
+  useEffect(() => {
+    if (!mark) return
+    const key = (e: KeyboardEvent): void => {
+      if (pageKeysBusy()) return
+      if (e.key === 'Escape') setMark(null)
+      else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        change(mark, { kind: 'delete' })
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+
+  const erase = (): void => {
     if (!selection) return
-    const colour = kind === 'highlight' ? view.markStyle.highlight : view.markStyle.colour
     updateView(info.id, { selection: null })
-    void apply(info.id, { op: 'markup', page, markup: { kind, from: selection.from, to: selection.to, colour } }, t('addMarkup'))
+    void apply(info.id, { op: 'markup', page, markup: { kind: 'highlight', from: selection.from, to: selection.to, colour: view.markStyle.highlight, mode: 'remove' } }, t('removeMark'))
+  }
+  /** Marks the selection; a highlight in the `picked` colour, which is kept for the next one. The tool's own button again takes the mark off. */
+  const addMark = (kind: 'highlight' | 'underline' | 'strikeout', picked?: string): void => {
+    if (!selection) return
+    if (picked && picked !== view.markStyle.highlight) updateView(info.id, { markStyle: { ...view.markStyle, highlight: picked } })
+    const colour = kind === 'highlight' ? (picked ?? view.markStyle.highlight) : view.markStyle.colour
+    updateView(info.id, { selection: null })
+    void apply(info.id, { op: 'markup', page, markup: { kind, from: selection.from, to: selection.to, colour, mode: picked ? 'add' : 'toggle' } }, t('addMarkup'))
   }
 
   const first = selection?.boxes[0]
-  const above = first ? first[1] * scale > 48 : true
+  /** Above what it belongs to, or below it at the top of the page; its right end kept on the page. */
+  const barPlace = (b: Box, bottom = b[3]): React.CSSProperties => ({
+    left: `max(0px, min(${b[0] * scale}px, 100% - 320px))`,
+    top: b[1] * scale > 48 ? b[1] * scale - 42 : bottom * scale + 8
+  })
   return (
     <div
       ref={layer}
@@ -114,9 +169,10 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
           ...(selection
             ? [
                 { label: t('copy'), icon: <Copy size={14} />, shortcut: 'Ctrl+C', onClick: () => copyDocumentText(view, selection.text) },
-                { label: t('markup.highlight'), icon: <Highlighter size={14} />, onClick: () => mark('highlight') },
-                { label: t('markup.underline'), icon: <Underline size={14} />, onClick: () => mark('underline') },
-                { label: t('markup.strikeout'), icon: <Strikethrough size={14} />, onClick: () => mark('strikeout') },
+                { label: t('markup.highlight'), icon: <Highlighter size={14} />, onClick: () => addMark('highlight') },
+                { label: t('markup.underline'), icon: <Underline size={14} />, onClick: () => addMark('underline') },
+                { label: t('markup.strikeout'), icon: <Strikethrough size={14} />, onClick: () => addMark('strikeout') },
+                ...(marked ? [{ label: t('removeMark'), icon: <Eraser size={14} />, onClick: erase }] : []),
                 'separator' as const
               ]
             : []),
@@ -131,20 +187,27 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
       {selection && first && !dragging && (
         <div
           className="absolute z-20 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg"
-          style={{ left: first[0] * scale, top: above ? first[1] * scale - 42 : (selection.boxes[selection.boxes.length - 1]![3] * scale) + 8 }}
+          style={barPlace(first, selection.boxes[selection.boxes.length - 1]![3])}
           dir="ltr"
           onMouseDown={(e) => e.stopPropagation()}
           data-selection-toolbar=""
         >
-          <MiniButton label={t('markup.highlight')} onClick={() => mark('highlight')}>
+          <MiniButton label={t('markup.highlight')} onClick={() => addMark('highlight')}>
             <Highlighter size={15} />
           </MiniButton>
-          <MiniButton label={t('markup.underline')} onClick={() => mark('underline')}>
+          <ColourDots colours={HIGHLIGHT_COLOURS} value={view.markStyle.highlight} label={t('markup.highlight')} onPick={(c) => addMark('highlight', c)} />
+          <span className="mx-0.5 h-5 w-px bg-line" />
+          <MiniButton label={t('markup.underline')} onClick={() => addMark('underline')}>
             <Underline size={15} />
           </MiniButton>
-          <MiniButton label={t('markup.strikeout')} onClick={() => mark('strikeout')}>
+          <MiniButton label={t('markup.strikeout')} onClick={() => addMark('strikeout')}>
             <Strikethrough size={15} />
           </MiniButton>
+          {marked && (
+            <MiniButton label={t('removeMark')} onClick={erase}>
+              <Eraser size={15} />
+            </MiniButton>
+          )}
           <MiniButton
             label={`${t('copy')} (Ctrl+C)`}
             onClick={() => copyDocumentText(view, selection.text)}
@@ -163,8 +226,33 @@ export function SelectLayer({ view, page, scale }: { view: DocView; page: number
           </MiniButton>
         </div>
       )}
+      {mark && !selection && (
+        <>
+          <div className="pointer-events-none absolute rounded-[2px] outline-2 outline-[var(--focus)] outline-dashed" style={px(mark.box, scale)} />
+          <div
+            className="absolute z-20 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-1 text-ink shadow-lg"
+            style={barPlace(mark.box)}
+            dir="ltr"
+            onMouseDown={(e) => e.stopPropagation()}
+            data-mark-toolbar=""
+          >
+            <ColourDots colours={mark.kind === 'highlight' ? HIGHLIGHT_COLOURS : MARK_COLOURS} value={mark.colour} label={t('changeColour')} onPick={(c) => change(mark, { kind: 'revise', colour: c })} />
+            <span className="mx-0.5 h-5 w-px bg-line" />
+            <MiniButton label={`${t('removeMark')} (Del)`} onClick={() => change(mark, { kind: 'delete' })}>
+              <Trash2 size={15} />
+            </MiniButton>
+          </div>
+        </>
+      )}
     </div>
   )
+}
+
+/** Whether two stretches of text are on one line and share some of it (not two lines that touch). */
+function overlap(a: Box, b: Box): boolean {
+  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
+  const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1])
+  return w > 1 && h > Math.min(a[3] - a[1], b[3] - b[1]) * 0.5
 }
 
 /** The links of a page, read once it comes near the view, and again after each change. */

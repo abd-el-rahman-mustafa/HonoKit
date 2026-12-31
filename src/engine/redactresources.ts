@@ -293,6 +293,7 @@ export function dropUnused(doc: PdfDoc, pageIndex: number): void {
     const next = doc.newDictionary()
     resources.forEach((val, key) => {
       if ((String(key) !== 'Pattern' && String(key) !== 'ExtGState') || !val.isDictionary()) return void next.put(String(key), val)
+      if (!copyable(val)) return void next.put(String(key), val)
       const kept = doc.newDictionary()
       val.forEach((v, name) => {
         if (used.has(String(name))) kept.put(String(name), v)
@@ -331,9 +332,24 @@ function latin1(bytes: Uint8Array): string {
   return s
 }
 
-/** The names in a content stream, #xx escapes decoded. */
+/** Whether every name in it survives being read and written: one that is not UTF-8 comes out of MuPDF changed, and would be lost. */
+export function copyable(dict: mupdf.PDFObject): boolean {
+  let fine = true
+  dict.forEach((_v, key) => void (fine &&= !String(key).includes('\ufffd')))
+  return fine
+}
+
+/**
+ * The names in a content stream (read as Latin-1), #xx escapes decoded. One with other letters is
+ * given as MuPDF gives a dictionary's keys too, its bytes read as UTF-8: compared otherwise, a
+ * resource the page draws with looked unused.
+ */
 export function namesIn(text: string): Set<string> {
   const names = new Set<string>()
-  for (const m of text.matchAll(/\/([^\s/[\]()<>{}%]*)/g)) names.add((m[1] ?? '').replace(/#([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))))
+  for (const m of text.matchAll(/\/([^\s/[\]()<>{}%]*)/g)) {
+    const name = (m[1] ?? '').replace(/#([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    names.add(name)
+    if (/[\x80-\xff]/.test(name)) names.add(Buffer.from(name, 'latin1').toString('utf8'))
+  }
   return names
 }

@@ -271,7 +271,8 @@ export const MarkupOp = z.object({
   /** The name written on it (Settings → identity). */
   author: z.string().max(120).optional(),
   markup: z.discriminatedUnion('kind', [
-    z.object({ kind: z.enum(['highlight', 'underline', 'strikeout']), from: point, to: point, colour, opacity }),
+    /** `mode`: what happens to marks already on that text (engine/markup.ts, MarkMode). */
+    z.object({ kind: z.enum(['highlight', 'underline', 'strikeout']), from: point, to: point, colour, opacity, mode: z.enum(['add', 'toggle', 'remove']).optional() }),
     z.object({ kind: z.literal('ink'), strokes: z.array(z.array(point).min(1).max(20000)).min(1).max(500), colour, width: strokeWidth, opacity }),
     z.object({ kind: z.enum(['rect', 'ellipse']), rect: box, colour, width: strokeWidth, fill: colour.nullable().optional(), opacity }),
     z.object({ kind: z.enum(['line', 'arrow']), from: point, to: point, colour, width: strokeWidth, opacity }),

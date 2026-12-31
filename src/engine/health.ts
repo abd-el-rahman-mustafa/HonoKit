@@ -42,7 +42,7 @@ export function engineBroken(): boolean {
   try {
     doc = mupdf.Document.openDocument(PROBE, 'application/pdf')
     page = doc.loadPage(0)
-    text = page.toStructuredText()
+    text = page.toStructuredText('')
     return text.asText().trim() !== 'ok'
   } catch {
     return true

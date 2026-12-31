@@ -273,6 +273,8 @@ export interface MarkupInfo {
   box: [number, number, number, number]
   colour: string
   movable: boolean
+  /** Text markup: the lines it covers. */
+  lines?: Array<[number, number, number, number]>
   text: string
   author: string
   modified: number
