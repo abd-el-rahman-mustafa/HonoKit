@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import {
+  Paperclip,
   BookOpen,
   Bookmark,
   Check,
@@ -473,6 +474,11 @@ export function ReadBar({ view }: { view: DocView }) {
       <BarToggle label={t('side.bookmarks')} active={view.side === 'bookmarks'} onClick={() => toggleSide(view, 'bookmarks')}>
         <Bookmark size={17} />
       </BarToggle>
+      {!!view.attached?.length && (
+        <BarToggle label={t('side.attachments')} active={view.side === 'attachments'} onClick={() => toggleSide(view, 'attachments')}>
+          <Paperclip size={17} />
+        </BarToggle>
+      )}
       <BarToggle label={t('side.info')} active={view.side === 'info'} onClick={() => toggleSide(view, 'info')}>
         <Info size={17} />
       </BarToggle>
@@ -873,6 +879,7 @@ export function RightRail({ view }: { view: DocView }) {
     { id: 'bookmarks', icon: Bookmark, label: t('side.bookmarks') },
     { id: 'search', icon: Search, label: t('side.search') },
     { id: 'comments', icon: MessageSquareText, label: t('side.comments') },
+    ...(view.attached?.length ? [{ id: 'attachments' as const, icon: Paperclip, label: t('side.attachments') }] : []),
     { id: 'info', icon: Info, label: t('side.info') }
   ]
   const organizing = view.mode === 'organize'

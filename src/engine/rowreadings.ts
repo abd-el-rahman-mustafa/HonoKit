@@ -1,4 +1,6 @@
-import { isLevel, type Glyph, type TextLine, type TextRun } from './text'
+import { isLevel, matchRun, matchUnits, runBoxes, searchLines, type Glyph, type SearchHit, type SearchOptions, type TextLine, type TextRun } from './text'
+
+const DIGIT = /[\d\u0660-\u0669\u06f0-\u06f9]/
 
 /**
  * A row of a page as the eye reads it, for Search & Redact (docs/decisions.md §157). A line of Arabic
@@ -21,6 +23,30 @@ export function rowReadings(lines: TextLine[]): Array<{ line: number; readings: 
 
 /** Letters and marks written right to left; digits are not. */
 const RTL = /[\u0590-\u065f\u066a-\u06ef\u06fa-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+
+/**
+ * Find on one page. What has a digit in it (a phone number, a date, "5 October 2026") is also looked
+ * for along each row as the eye reads it, so a number the file holds in pieces is found as Search &
+ * Redact finds it. Only what the lines themselves did not give is added, and words without a digit
+ * are left to the lines: read the other way along a row, a phrase could match where nobody sees it.
+ */
+export function findOnPage(lines: TextLine[], needle: string, pageIndex: number, limit = 500, options: SearchOptions = {}): SearchHit[] {
+  const covered = new Set<Glyph>()
+  const hits = searchLines(lines, needle, pageIndex, limit, options, covered)
+  if (!DIGIT.test(needle)) return hits
+  const more: SearchHit[] = []
+  for (const { readings } of rowReadings(lines))
+    for (const run of readings)
+      for (const m of matchRun(run, (units) => matchUnits(units, needle, options))) {
+        const shown = [...m.glyphs].filter((g) => !/\s/.test(g.c))
+        // Partly found already is found: a second mark over the same digits would only be stepped through twice.
+        if (!shown.length || shown.some((g) => covered.has(g))) continue
+        for (const g of shown) covered.add(g)
+        more.push({ page: pageIndex, boxes: runBoxes(m.run, ...m.range) })
+      }
+  if (!more.length) return hits
+  return [...hits, ...more].sort((a, b) => a.boxes[0]![1] - b.boxes[0]![1]).slice(0, limit)
+}
 
 interface Word {
   glyphs: Glyph[]

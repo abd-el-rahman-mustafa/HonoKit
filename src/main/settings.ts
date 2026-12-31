@@ -53,6 +53,7 @@ const SettingsSchema = z.object({
   places: z.array(PlaceSchema).max(30).catch([]),
   defaultZoom: z.enum(['width', 'page', '100']).catch('width'),
   spellCheck: z.boolean().catch(true),
+  resumePage: z.boolean().catch(true),
   trustedLinkHosts: z.array(z.string().min(1).max(253)).max(MAX_TRUSTED_HOSTS).catch([])
 })
 
@@ -65,7 +66,7 @@ function defaults(): Settings {
   // Smoke runs sign comments with a made-up name, so screenshots never show this PC's user.
   const author = process.env.POWERPDF_SMOKE ? 'Sam' : userInfo().username
   const language = app.getPreferredSystemLanguages().some((l) => l.toLowerCase().startsWith('ar')) ? 'ar' : 'en'
-  return { language, theme: 'system', checkForUpdates: true, recent: [], recentTab: 'pdf', signatures: [], quickHidden: [], singleKeys: false, saveMode: 'copy', saveFolder: '', incognito: false, authorName: author, places: [], defaultZoom: 'width', spellCheck: true, trustedLinkHosts: [] }
+  return { language, theme: 'system', checkForUpdates: true, recent: [], recentTab: 'pdf', signatures: [], quickHidden: [], singleKeys: false, saveMode: 'copy', saveFolder: '', incognito: false, authorName: author, places: [], defaultZoom: 'width', spellCheck: true, resumePage: true, trustedLinkHosts: [] }
 }
 
 let current: Settings | null = null

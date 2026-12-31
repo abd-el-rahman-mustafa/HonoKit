@@ -1,8 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { sniff } from '@engine/img/sniff'
 import { openBytes, pagesAsPng } from '@engine/img/picture'
 import { basename, dirname, extname, join } from 'node:path'
+import { attachmentBytes, attachments } from '@engine/attachments'
+import { isBlankPage } from '@engine/blankpages'
+import { partsBySize } from '@engine/sizeparts'
+import { stopPoint } from '@engine/stop'
+import { Recovery } from './recovery'
 import { freeName } from './freename'
 import { saveRefusal, writeStaged } from './staging'
 import { diffWords, pdfWords, picturePages, textWords } from '@engine/compare'
@@ -12,7 +17,7 @@ import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@en
 import { detectFormFields, formFields, xfaKind, type FormField, type NewField } from '@engine/forms'
 import { mayBeSigned, verifySignatures, type SignatureInfo } from '@engine/sign'
 import { findToRedact, redactionMarks, type RedactPattern, type RedactSearch } from '@engine/redact'
-import type { ApplyResult, CompareOptions, CompareResult, CompareSide, CompareSource, DocInfo, ImagesToPdfOptions, MarkupInfo, MergeItem, OutlineItem, PageLink, ParagraphInfo, PictureInfo, SearchHit, TextLineInfo } from '@shared/ipc'
+import type { ApplyResult, AttachmentInfo, CompareOptions, CompareResult, CompareSide, CompareSource, DocInfo, ImagesToPdfOptions, MarkupInfo, MergeItem, OutlineItem, PageLink, ParagraphInfo, PictureInfo, SearchHit, TextLineInfo } from '@shared/ipc'
 import { pageParagraphs } from '@engine/edit'
 import { styledLines } from '@engine/paragraphs'
 import { browserFont } from '@engine/webfont'
@@ -27,10 +32,11 @@ import { checkSaved, free, isSigned, LOW_RES_PRINT_DPI, needsOpenPassword, openP
 import { mergePdfs, partOf, splitByRanges, blankPdf } from '@engine/pages'
 import { settlePageTree } from '@engine/pagetree'
 import { pageGeometry, renderPage, whiteMargins, type RenderedPage } from '@engine/render'
-import { extractLines, searchLines, selectText, type Selection, type SelectUnit, type TextLine } from '@engine/text'
+import { findOnPage } from '@engine/rowreadings'
+import { extractLines, selectText, type Selection, type SelectUnit, type TextLine } from '@engine/text'
 import { applyOperation, assertCanCopy, type OpContext } from '@ops/index'
 import { detectFold, detectPicture, idCardPage, scanBookPicture, scanPicture, type Corners, type ScannedImage } from '@engine/scan'
-import type { ScanItem } from '@shared/ipc'
+import type { RecoverableDoc, ScanItem } from '@shared/ipc'
 
 /**
  * The open documents, each with its history.
@@ -115,6 +121,38 @@ export class Sessions {
   /** Open comparisons: the PDF of each side, kept for its page pictures until closed. */
   private readonly comparisons = new Map<string, { a: PdfDoc | null; b: PdfDoc | null }>()
   private readonly renders = new Map<string, RenderedPage>()
+
+  constructor(readonly recovery: Recovery = new Recovery(null)) {}
+
+  // --- unsaved work, kept in case the app stops (§163) ------------------------
+
+  /** After every request: what has unsaved changes is copied to the recovery folder a little later, the rest leaves it. */
+  keepUnsaved(): void {
+    this.recovery.sync([...this.sessions.values()].map((s) => ({ id: s.id, name: s.name, path: s.path, bytes: s.bytes, stamp: s.stamp, dirty: s.stamp !== s.savedStamp })))
+  }
+
+  recoverable(): Promise<RecoverableDoc[]> {
+    return this.recovery.list()
+  }
+
+  /**
+   * Opens a document left unsaved by an earlier run, with its changes still unsaved. It belongs to its
+   * file again when that is still there and not open already; otherwise Save asks where.
+   */
+  async recover(id: string, password?: string): Promise<DocInfo> {
+    const found = await this.recovery.read(id)
+    if (!found) throw new PdfError('bad-arguments', 'That document is no longer kept.')
+    const { about, bytes } = found
+    const free = about.path !== null && ![...this.sessions.values()].some((s) => s.path?.toLowerCase() === about.path!.toLowerCase())
+    const there = free && (await access(about.path!).then(() => true, () => false))
+    const s = this.create(about.name, there ? about.path : null, bytes, password)
+    s.savedStamp = -1
+    this.sessions.delete(s.id)
+    s.id = id
+    this.sessions.set(id, s)
+    this.recovery.adopt(id, s.stamp)
+    return this.info(s)
+  }
 
   // --- opening and closing --------------------------------------------------
 
@@ -241,6 +279,8 @@ export class Sessions {
         // A new revision: pictures asked of the old engine and never drawn are asked for again.
         const s: Session = { ...kept, ...now, revision: kept.revision + 1, doc, hasOpenPassword: needsOpenPassword(doc) }
         this.sessions.set(s.id, s)
+        // The engine before may have kept a copy of it: written anew, or taken away once it is saved.
+        this.recovery.adopt(s.id, -1)
         docs.push(this.info(s))
       } catch {
         this.sessions.delete(kept.id)
@@ -308,7 +348,7 @@ export class Sessions {
     for (let p = 0; p < count && hits.length < 1000; p++) {
       if (p > 0) await new Promise<void>((resolve) => setImmediate(resolve))
       if (signal?.aborted || s.doc !== doc || !this.sessions.has(id)) throw new PdfError('cancelled', 'Cancelled.')
-      hits.push(...searchLines(extractLines(doc, p), query, p, 1000 - hits.length, options))
+      hits.push(...findOnPage(extractLines(doc, p), query, p, 1000 - hits.length, options))
     }
     return hits
   }
@@ -782,6 +822,86 @@ export class Sessions {
       written.push(file)
     }
     return written
+  }
+
+  /**
+   * Parts of at most `limit` bytes, each written as it is made. Stopped or failed half-way, the parts
+   * already written are taken away again: half a set would look like a whole one.
+   */
+  async splitBySize(id: string, limit: number, folder: string, run: { progress?: (fraction: number) => void; signal?: AbortSignal } = {}): Promise<{ files: string[]; over: number }> {
+    const s = this.get(id)
+    const files: string[] = []
+    let over = 0
+    await mkdir(folder, { recursive: true })
+    try {
+      await partsBySize(
+        s.bytes,
+        limit,
+        s.password,
+        async (part) => {
+          const { from, to } = part
+          const file = freeName(folder, `${stem(s.name)} - ${from === to ? from + 1 : `${from + 1}-${to + 1}`}`, '.pdf')
+          checkSaved(part.bytes, s.password, to - from + 1)
+          await writeStaged(file, part.bytes)
+          files.push(file)
+          if (part.over) over++
+        },
+        run
+      )
+    } catch (error) {
+      for (const file of files) await rm(file, { force: true }).catch(() => undefined)
+      throw error
+    }
+    return { files, over }
+  }
+
+  /** The pages with nothing on them (Organize › Select). */
+  async blankPages(id: string): Promise<number[]> {
+    const s = this.get(id)
+    const doc = s.doc
+    const blank: number[] = []
+    for (let p = 0; p < doc.countPages(); p++) {
+      if (p % 4 === 0) await stopPoint()
+      if (s.doc !== doc || !this.sessions.has(id)) throw new PdfError('cancelled', 'Cancelled.')
+      if (isBlankPage(doc, p)) blank.push(p)
+    }
+    return blank
+  }
+
+  // --- attached files ----------------------------------------------------------------
+
+  attachments(id: string): AttachmentInfo[] {
+    return attachments(this.get(id).doc)
+  }
+
+  /** Saves one attachment to `path`, which the person chose. */
+  async saveAttachment(id: string, index: number, path: string): Promise<string[]> {
+    const s = this.get(id)
+    await writeStaged(path, attachmentBytes(s.doc, index).bytes)
+    await this.passOnOrigin(s, path)
+    return [path]
+  }
+
+  /** Saves every attachment into `folder`; a file already there is never replaced. */
+  async saveAttachments(id: string, folder: string): Promise<string[]> {
+    const s = this.get(id)
+    await mkdir(folder, { recursive: true })
+    const written: string[] = []
+    for (const { index } of attachments(s.doc)) {
+      const { name, bytes } = attachmentBytes(s.doc, index)
+      const file = freeName(folder, stem(name), extname(name))
+      await writeStaged(file, bytes)
+      await this.passOnOrigin(s, file)
+      written.push(file)
+    }
+    return written
+  }
+
+  /** Windows marks a downloaded file; what comes out of a marked PDF is marked too, so that Office and SmartScreen stay careful with it. */
+  private async passOnOrigin(s: Session, file: string): Promise<void> {
+    if (process.platform !== 'win32' || !s.path) return
+    const mark = await readFile(`${s.path}:Zone.Identifier`).catch(() => null)
+    if (mark) await writeFile(`${file}:Zone.Identifier`, mark).catch(() => undefined)
   }
 
   async exportImages(id: string, pages: number[] | null, format: 'png' | 'jpeg', dpi: number, folder: string, progress?: (f: number) => void, annotations: boolean | 'print' | 'print-none' = true): Promise<string[]> {

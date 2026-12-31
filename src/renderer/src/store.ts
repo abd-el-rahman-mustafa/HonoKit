@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ApiError, ApplyResult, DocInfo, OpNote, ParagraphInfo, Progress, Result, SearchHit, Settings, TextSelection, TextSpan, UpdateState } from '@shared/ipc'
+import type { ApiError, ApplyResult, AttachmentInfo, DocInfo, OpNote, ParagraphInfo, Progress, RecoverableDoc, Result, SearchHit, Settings, TextSelection, TextSpan, UpdateState } from '@shared/ipc'
 import type { OpInput } from '@shared/ops'
 import { fileKind, samePath, type OpenRequest } from '@shared/opening'
 import { errorKey, formatBytes, hasKey, translate, translateCount, type CountKey, type Key } from './i18n'
@@ -200,6 +200,8 @@ export interface DocView {
   scanned: 'yes' | 'no' | 'dismissed' | null
   /** The document's form fields (found when it opens) and whether they are tinted. */
   forms: { count: number; highlight: boolean } | null
+  /** The files attached to the document (§163); null until looked up. */
+  attached: AttachmentInfo[] | null
   /** While the Redact tool is open: the marks waiting to be applied, and how the page marks. */
   redact: { marks: Array<{ page: number; box: [number, number, number, number] }>; by: 'text' | 'area' } | null
   /** The crop box while the Crop tool is open: points cut from each side of the page in view. */
@@ -214,7 +216,7 @@ export interface DocView {
   markSel: { page: number; index: number } | null
 }
 
-export type SidePanel = 'thumbnails' | 'bookmarks' | 'search' | 'comments' | 'info'
+export type SidePanel = 'thumbnails' | 'bookmarks' | 'search' | 'comments' | 'attachments' | 'info'
 
 /** A picture open in the picture viewer (decisions §75): a tab like a document's, beside them. */
 export interface PictureView {
@@ -250,6 +252,8 @@ export type Dialog =
   | { kind: 'notice'; title: string; message: string; close: () => void }
   /** A web or email link in a document, asked about before it opens (§81). */
   | { kind: 'link'; link: SafeLink; resolve: (choice: { open: boolean; always: boolean }) => void }
+  /** Unsaved documents of a run that ended without a goodbye (§163). */
+  | { kind: 'recover'; docs: RecoverableDoc[] }
   /** Unsaved documents about to be closed: one tab, or all of them when the window closes. */
   | { kind: 'unsaved'; docIds: string[]; quitting: boolean }
 
@@ -407,7 +411,7 @@ async function busy<T>(label: string, work: () => Promise<T>, stop: (() => void)
 }
 
 /** Adds or refreshes a document. A new one opens in the reader unless `reading` is false (§75). */
-function putDoc(info: DocInfo, activate = true, reading = true): void {
+function putDoc(info: DocInfo, activate = true, reading = true, page = 0): void {
   set((s) => {
     const existing = s.docs[info.id]
     const view: DocView = existing
@@ -425,7 +429,7 @@ function putDoc(info: DocInfo, activate = true, reading = true): void {
           info,
           zoom: ((z) => (z === '100' ? 1 : (z ?? 'width')))(get().settings?.defaultZoom),
           shownZoom: 1,
-          page: 0,
+          page,
           mode: 'view',
           reading,
           editTool: 'text',
@@ -442,6 +446,7 @@ function putDoc(info: DocInfo, activate = true, reading = true): void {
           crop: null,
           redact: null,
           forms: null,
+          attached: null,
           scanned: null,
           prepare: null,
           pictureSel: null,
@@ -497,12 +502,14 @@ export async function initialise(): Promise<void> {
   set({ settings, update: await window.api.updateState() })
   const waiting = early
   early = null
-  if (waiting.length) void openRequested(waiting)
+  if (waiting.length) void openRequested(waiting).then(offerRecovery)
   // Started with files whose request has not come yet: "Opening…" waits a little for it, not for ever.
   else if (get().opening !== null)
     setTimeout(() => {
       if (get().opening === '') set({ opening: null })
     }, 4000)
+  if (!waiting.length) void offerRecovery()
+  useStore.subscribe(noteReading)
   window.api.onProgress((progress) => set({ progress }))
   window.api.onUpdate((update) => set({ update }))
   // The window is closing with unsaved documents: the app asks, in its own dialog.
@@ -531,17 +538,82 @@ export async function initialise(): Promise<void> {
         order,
         active: stays ? s.active : (now && order[0]) || null,
         tool: stays ? s.tool : null,
-        busy: null,
+        // A batch goes on with its other files in the new engine.
+        busy: s.busyStop ? s.busy : null,
         jobs: {},
         progress: null
       }
     })
     for (const info of now?.docs ?? []) if (get().docs[info.id]) putDoc(info, false)
     reportUnsaved()
-    if (!now) toast('error', t('engineRestarted'))
+    if (!now) {
+      toast('error', t('engineRestarted'))
+      void offerRecovery()
+    }
     else if (now.closed.length > 0) toast('error', t('engineClosedDoc', { name: now.closed.join(', ') }))
     else if (now.docs.length > 0) toast('info', t('engineKeptDocs'))
   })
+}
+
+// --- unsaved work of an earlier run, and the page a file was left at (§163) ----------------
+
+/** Offers what an earlier run left unsaved, once nothing else is being asked. */
+async function offerRecovery(): Promise<void> {
+  const found = await window.api.recoverable()
+  if (!found.ok || found.value.length === 0) return
+  if (get().dialog)
+    await new Promise<void>((resolve) => {
+      const stop = useStore.subscribe((s) => {
+        if (s.dialog) return
+        stop()
+        resolve()
+      })
+    })
+  set({ dialog: { kind: 'recover', docs: found.value } })
+}
+
+/** Opens the chosen documents again, their changes still unsaved. A protected one asks for its password; without it, it stays kept. */
+export async function recoverDocs(docs: RecoverableDoc[]): Promise<void> {
+  set({ dialog: null })
+  for (const doc of docs) {
+    let password: string | undefined
+    for (let attempt = 0; ; attempt++) {
+      const r = await window.api.recover(doc.id, password)
+      if (r.ok) {
+        putDoc(r.value, true, false)
+        editDoc(r.value.id)
+        break
+      }
+      if (r.error.code !== 'password-required' && r.error.code !== 'wrong-password') {
+        toast('error', `${doc.name}: ${messageFor(new Failure(r.error))}`)
+        break
+      }
+      const given = await askPassword(doc.name, attempt > 0)
+      set({ dialog: null })
+      if (given === null) break
+      password = given
+    }
+  }
+}
+
+export async function discardRecovered(docs: RecoverableDoc[]): Promise<void> {
+  set({ dialog: null })
+  await window.api.discardRecovered(docs.map((d) => d.id))
+}
+
+const readingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Notes the page each file is at, a moment after its reader stops moving, and at once when it is closed. */
+function noteReading(now: State, before: State): void {
+  if (now.docs === before.docs) return
+  const note = (id: string, view: DocView | undefined, wait: number): void => {
+    const path = view?.info.path
+    clearTimeout(readingTimers.get(id))
+    readingTimers.delete(id)
+    if (path) readingTimers.set(id, setTimeout(() => void window.api.readingAt(path, view.page), wait))
+  }
+  for (const [id, view] of Object.entries(now.docs)) if (before.docs[id] && before.docs[id].page !== view.page) note(id, view, 300)
+  for (const [id, view] of Object.entries(before.docs)) if (!now.docs[id]) note(id, view, 0)
 }
 
 export async function changeSettings(patch: Partial<Omit<Settings, 'recent' | 'updated'>>): Promise<void> {
@@ -675,7 +747,7 @@ async function openEach(paths: string[], thenTool: ToolId | null, edit: boolean)
       const result = await window.api.open(path, password)
       if (result.ok) {
         const reading = !thenTool && !edit
-        putDoc(result.value, true, reading)
+        putDoc(result.value, true, reading, result.value.startPage)
         if (thenTool) openTool(thenTool)
         else if (!reading) editDoc(result.value.id)
         // A window-filling tool (Combine, an image tool…) gives way to the document just opened.
@@ -1120,6 +1192,28 @@ export async function writeFiles(make: () => Promise<Result<string[]>>, label: s
   const files = await busy(label, async () => unwrap(await make()))
   if (files) toast('success', t('filesWritten', { count: files.length, folder }), { label: t('showInFolder'), run: () => void window.api.showInFolder(files[0] ?? folder) })
   return !!files
+}
+
+/** Split by size: how many files, and which pages alone are heavier than was asked. */
+export async function splitBySize(id: string, limit: number, folder: string): Promise<void> {
+  const r = await docJob(id, t('tool.split'), () => window.api.splitBySize(id, limit, folder))
+  if (!r) return
+  toast('success', t('filesWritten', { count: r.files.length, folder }), { label: t('showInFolder'), run: () => void window.api.showInFolder(r.files[0] ?? folder) })
+  if (r.over > 0) toast('info', tc('split.over', r.over))
+}
+
+/** Selects the pages with nothing on them; says so when there are none. */
+export async function selectBlankPages(id: string): Promise<void> {
+  const blank = await runBusy(t('blank.looking'), () => window.api.blankPages(id))
+  if (!blank || !get().docs[id]) return
+  updateView(id, { selected: blank })
+  toast('info', blank.length ? tc('blank.found', blank.length) : t('blank.none'))
+}
+
+/** Saves one attached file, or all of them, where the person chooses. */
+export async function saveAttachments(id: string, index: number | null): Promise<void> {
+  const files = await runBusy(t('save'), () => window.api.saveAttachments(id, index))
+  if (files?.length) toast('success', tc('attach.saved', files.length), { label: t('showInFolder'), run: () => void window.api.showInFolder(files[0]!) })
 }
 
 // --- viewing ---------------------------------------------------------------------------------

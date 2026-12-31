@@ -294,6 +294,10 @@ function Canvas({ view }: { view: DocView }) {
       if (r.ok) updateView(docId, { forms: { count: r.value.filter((f) => !f.readOnly && f.kind !== 'button').length, highlight: true } })
     })
   }, [docId])
+  // Attached files: the paper clip is there only when the document has some.
+  useEffect(() => {
+    void window.api.attachments(docId).then((r) => r.ok && updateView(docId, { attached: r.value }))
+  }, [docId, revision])
   return (
     <>
       {view.mode === 'edit' && view.editTool === 'text' && <EditFormatBar view={view} />}

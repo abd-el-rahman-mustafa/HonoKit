@@ -1,8 +1,8 @@
 import clsx from 'clsx'
-import { Bug, CheckCircle2, Cloud, CodeXml, Download, FileText, FileWarning, FolderOpen, FolderPlus, HardDrive, Save, Globe, Info, Keyboard, Monitor, Moon, Palette, RefreshCw, Scale, ShieldCheck, Sun, X, XCircle } from 'lucide-react'
+import { Bug, CheckCircle2, Cloud, CodeXml, Download, FileClock, FileText, FileWarning, FolderOpen, FolderPlus, HardDrive, Save, Globe, Info, Keyboard, Monitor, Moon, Palette, RefreshCw, Scale, ShieldCheck, Sun, X, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAND, problemReportUrl } from '@shared/brand'
-import { changeSettings, closeDoc, dismissToast, save, saveWillCopy, setDialog, setIncognito, stopBusy, stopJob, t, useStore, useT, type Dialog } from '../store'
+import { changeSettings, closeDoc, discardRecovered, dismissToast, recoverDocs, save, saveWillCopy, setDialog, setIncognito, stopBusy, stopJob, t, useStore, useT, type Dialog } from '../store'
 import type { Place } from '@shared/ipc'
 import type { Key } from '../i18n'
 import { Logo } from './Home'
@@ -350,6 +350,9 @@ function SettingsDialog({ start }: { start?: SettingsPage }) {
                     <Switch checked={settings.spellCheck} onChange={(spellCheck) => void changeSettings({ spellCheck })} label={t('settings.spellCheck')} hint={t('settings.spellCheckHint')} />
                   </Row>
                   <Row>
+                    <Switch checked={settings.resumePage} onChange={(resumePage) => void changeSettings({ resumePage })} label={t('settings.resumePage')} hint={t('settings.resumePageHint')} />
+                  </Row>
+                  <Row>
                     <div className="flex items-center justify-between gap-3" data-trusted-links="">
                       <div className="min-w-0">
                         <p className="text-[13px] font-medium">{t('settings.links')}</p>
@@ -548,6 +551,67 @@ function LinkDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'link' }> }) {
  * Cancel for one document; for the whole window, a list to tick. Save follows the save
  * setting (a copy beside the original by default), and the button says which.
  */
+/** Work an earlier run left unsaved (§163). Closing the dialog decides nothing: it is offered again next time. */
+function RecoverDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'recover' }> }) {
+  const t = useT()
+  const language = useStore((s) => s.settings?.language ?? 'en')
+  const [chosen, setChosen] = useState<string[]>(dialog.docs.map((d) => d.id))
+  const [sure, setSure] = useState(false)
+  const date = (ms: number): string => new Intl.DateTimeFormat(language === 'ar' ? 'ar-AE' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(ms)
+  const several = dialog.docs.length > 1
+  return (
+    <Modal title={t('recover.title')} onClose={() => setDialog(null)} width={480} stay>
+      <div className="flex items-start gap-3.5" data-recover-dialog="">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
+          <FileClock size={20} />
+        </span>
+        <p className="min-w-0 pt-0.5 text-[13px] leading-relaxed">{sure ? t('recover.sure') : t('recover.message', { app: BRAND.name })}</p>
+      </div>
+      <div className="flex max-h-56 flex-col divide-y divide-line overflow-y-auto rounded-xl border border-line">
+        {dialog.docs.map((d) => (
+          <div key={d.id} className="px-3 py-2">
+            {several && !sure ? (
+              <Check checked={chosen.includes(d.id)} onChange={(on) => setChosen(on ? [...chosen, d.id] : chosen.filter((x) => x !== d.id))} label={d.name} hint={date(d.at)} />
+            ) : (
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-[13px] font-medium" dir="auto" title={d.path ?? d.name}>
+                  {d.name}
+                </span>
+                <span className="text-[12px] text-muted">{date(d.at)}</span>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        {!sure && (
+          <Button variant="danger" onClick={() => setSure(true)} data-recover-discard="">
+            {t(several ? 'recover.discardAll' : 'recover.discard')}
+          </Button>
+        )}
+        <span className="flex-1" />
+        {sure ? (
+          <>
+            <Button autoFocus onClick={() => setSure(false)}>
+              {t('cancel')}
+            </Button>
+            <Button variant="danger" onClick={() => void discardRecovered(dialog.docs)} data-recover-sure="">
+              {t(several ? 'recover.discardAll' : 'recover.discard')}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={() => setDialog(null)}>{t('recover.later')}</Button>
+            <Button variant="primary" autoFocus disabled={chosen.length === 0} onClick={() => void recoverDocs(dialog.docs.filter((d) => chosen.includes(d.id)))} data-recover="">
+              {t('recover.open')}
+            </Button>
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 function UnsavedDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'unsaved' }> }) {
   const t = useT()
   const docs = useStore((s) => s.docs)
@@ -631,6 +695,7 @@ export function Dialogs() {
   if (dialog.kind === 'confirm') return <ConfirmDialog dialog={dialog} />
   if (dialog.kind === 'notice') return <NoticeDialog dialog={dialog} />
   if (dialog.kind === 'link') return <LinkDialog key={dialog.link.url} dialog={dialog} />
+  if (dialog.kind === 'recover') return <RecoverDialog dialog={dialog} />
   if (dialog.kind === 'unsaved') return <UnsavedDialog key={dialog.docIds.join()} dialog={dialog} />
   return null
 }

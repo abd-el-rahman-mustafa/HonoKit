@@ -34,7 +34,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react'
 import { parsePageList } from '@shared/pagelist'
 import type { SavedSignature } from '@shared/ipc'
-import { apply, deletePagesAsking, extractPages, extractPagesAs, insertPdfAsking, openTool, quickTool, setDialog, tc, toast, toggleSide, updateView, useStore, useT, type DocView, type EditTool, type MarkStyle } from '../store'
+import { apply, deletePagesAsking, extractPages, extractPagesAs, insertPdfAsking, openTool, quickTool, setDialog, tc, toast, toggleSide, updateView, useStore, useT, type DocView, type EditTool, type MarkStyle, selectBlankPages } from '../store'
 import type { Key } from '../i18n'
 import { pickPictureToPlace } from '../components/Shell'
 import { Button, Check, ColourPicker, Field, NumberInput, Section, Select, TextInput } from '../components/ui'
@@ -342,8 +342,8 @@ export function OrganizePanel({ view }: { view: DocView }) {
             <Select
               value=""
               label={t('pickPages')}
-              onChange={(key) => key && select(sets[key as keyof typeof sets])}
-              options={[{ value: '', label: t('pickPages') }, ...(Object.keys(sets) as Array<keyof typeof sets>).map((key) => ({ value: key as string, label: t(`pick.${key}`) }))]}
+              onChange={(key) => (key === 'blank' ? void selectBlankPages(info.id) : key && select(sets[key as keyof typeof sets]))}
+              options={[{ value: '', label: t('pickPages') }, ...(Object.keys(sets) as Array<keyof typeof sets>).map((key) => ({ value: key as string, label: t(`pick.${key}`) })), { value: 'blank', label: t('pick.blank') }]}
             />
           </div>
         </div>

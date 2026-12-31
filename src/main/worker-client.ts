@@ -18,6 +18,8 @@ export class WorkerClient {
 
   constructor(
     private readonly resources: string,
+    /** What the worker is told as it starts: where unsaved work is kept, and whether it is. */
+    private readonly environment: () => Record<string, string>,
     private readonly onProgress: (p: Progress | null) => void,
     /** The documents that are open again, or null when the worker took them with it. */
     private readonly onRestart: (now: EngineRestart | null) => void
@@ -28,7 +30,7 @@ export class WorkerClient {
     this.ready = new Promise((resolve) => {
       const child = utilityProcess.fork(join(import.meta.dirname, 'worker.js'), [], {
         serviceName: `${BRAND.name} worker`,
-        env: { ...process.env, POWERPDF_RESOURCES: this.resources },
+        env: { ...process.env, POWERPDF_RESOURCES: this.resources, ...this.environment() },
         stdio: 'inherit',
         // MuPDF's object handles are freed by finalizers; the worker collects garbage after each request (decisions §59).
         execArgv: ['--expose-gc']
@@ -37,13 +39,13 @@ export class WorkerClient {
       child.on('message', (message: { id?: number; ok?: boolean; value?: unknown; error?: ApiError; progress?: Progress | null; ready?: boolean; rescue?: unknown }) => {
         if (this.child !== child) return
         if (message.ready) return resolve()
-        if (message.rescue) return this.takeOver(message.rescue)
         if ('progress' in message) return this.onProgress(message.progress ?? null)
         if (message.id === undefined) return
         const waiting = this.pending.get(message.id)
-        if (!waiting) return
         this.pending.delete(message.id)
-        waiting.resolve(message.ok ? { ok: true, value: message.value } : { ok: false, error: message.error! })
+        // The answer itself stands; the engine that gave it is replaced before anything else is asked.
+        if (message.rescue) this.takeOver(message.rescue)
+        waiting?.resolve(message.ok ? { ok: true, value: message.value } : { ok: false, error: message.error! })
       })
       child.on('exit', (code) => {
         if (this.child !== child) return
@@ -79,6 +81,13 @@ export class WorkerClient {
       this.pending.set(id, { resolve: resolve as (r: Result<unknown>) => void })
       this.child!.postMessage({ id, method, args })
     })
+  }
+
+  /** Ends the worker and what it has open; the next call starts a new one. */
+  restart(): void {
+    const old = this.child
+    this.drop('The document engine was restarted.')
+    old?.kill()
   }
 
   stop(): void {

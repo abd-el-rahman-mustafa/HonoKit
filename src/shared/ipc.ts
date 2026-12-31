@@ -95,6 +95,24 @@ export interface DocInfo {
   xfa?: 'dynamic' | 'hybrid'
 }
 
+/** A file attached to a PDF, or pinned to one of its pages. */
+export interface AttachmentInfo {
+  index: number
+  name: string
+  page: number | null
+  /** Bytes, when the PDF says. */
+  size: number | null
+}
+
+/** A document an earlier run left with unsaved changes (decisions §163). */
+export interface RecoverableDoc {
+  id: string
+  name: string
+  path: string | null
+  /** When it was last kept, milliseconds. */
+  at: number
+}
+
 /** After the document engine was restarted: the documents open again as they were, and the names of those left closed. */
 export interface EngineRestart {
   docs: DocInfo[]
@@ -384,6 +402,8 @@ export interface Settings {
   defaultZoom: 'width' | 'page' | '100'
   /** Misspelled words are underlined while editing text (§67). */
   spellCheck: boolean
+  /** A PDF opens at the page it was left at (§163). */
+  resumePage: boolean
   /** Sites whose links open without asking ("Always allow", §81). */
   trustedLinkHosts: string[]
 }
@@ -456,7 +476,7 @@ export interface PowerApi {
   system: string
 
   // documents
-  open(path: string, password?: string): Promise<Result<DocInfo>>
+  open(path: string, password?: string): Promise<Result<DocInfo & { startPage?: number }>>
   close(id: string): Promise<Result<void>>
   /** A file's first page as a small picture, and its page count, without opening it. */
   fileThumbnail(path: string, width: number): Promise<Result<{ pages: number; image: { data: Uint8Array; mime: string; width: number; height: number } | null; locked: boolean }>>
@@ -534,6 +554,18 @@ export interface PowerApi {
   addTemplates(): Promise<Array<{ name: string; path: string }>>
   removeTemplate(path: string): Promise<Array<{ name: string; path: string }>>
   split(id: string, ranges: Array<[number, number]>, folder: string): Promise<Result<string[]>>
+  /** Parts of at most `limit` bytes; `over` counts single pages that alone are heavier. */
+  splitBySize(id: string, limit: number, folder: string): Promise<Result<{ files: string[]; over: number }>>
+  /** The pages with nothing on them, zero-based. */
+  blankPages(id: string): Promise<Result<number[]>>
+  attachments(id: string): Promise<Result<AttachmentInfo[]>>
+  /** Asks where, then saves one attachment, or all of them into a folder (`index` null); no files when nothing was chosen. */
+  saveAttachments(id: string, index: number | null): Promise<Result<string[]>>
+  recoverable(): Promise<Result<RecoverableDoc[]>>
+  recover(id: string, password?: string): Promise<Result<DocInfo>>
+  discardRecovered(ids: string[]): Promise<Result<void>>
+  /** The page a document is being read at, so it opens there next time. */
+  readingAt(path: string, page: number): Promise<void>
   exportImages(id: string, pages: number[] | null, format: 'png' | 'jpeg', dpi: number, folder: string): Promise<Result<string[]>>
   /** The printers Windows knows. */
   printers(): Promise<Result<PrinterInfo[]>>

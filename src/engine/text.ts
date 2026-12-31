@@ -375,11 +375,12 @@ export function runBoxes(run: TextRun, a: number, b: number): SearchHit['boxes']
 }
 
 /** Finds a phrase in one page's already-extracted lines; a match may wrap onto the next line. */
-export function searchLines(lines: TextLine[], needle: string, pageIndex: number, limit = 500, options: SearchOptions = {}): SearchHit[] {
+export function searchLines(lines: TextLine[], needle: string, pageIndex: number, limit = 500, options: SearchOptions = {}, covered?: Set<Glyph>): SearchHit[] {
   if (!foldString(needle, options.matchCase).trim()) return []
   const hits: SearchHit[] = []
   for (const run of textRuns(lines, options.acrossLines !== false)) {
     for (const m of matchRun(run, (units) => matchUnits(units, needle, options))) {
+      for (const g of m.glyphs) covered?.add(g)
       const boxes = runBoxes(m.run, ...m.range)
       if (!boxes.length) continue
       hits.push({ page: pageIndex, boxes })

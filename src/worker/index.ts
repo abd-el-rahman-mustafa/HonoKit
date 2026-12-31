@@ -2,6 +2,7 @@ import { systemFontFamilies } from '@engine/systemFonts'
 import { PdfError } from '@engine/errors'
 import { engineBroken } from '@engine/health'
 import { setFontDirectory } from '@engine/fonts'
+import { Recovery } from './recovery'
 import { Sessions } from './sessions'
 import { apiError } from './apiError'
 import { runBatch } from './batch'
@@ -15,7 +16,7 @@ import { imageAnimate, imageDecode, imageDescribe, imageDetect, imageFrames, ima
  * Messages in:  { id, method, args }
  * Messages out: { id, ok: true, value } | { id, ok: false, error: { code, message } }
  *               { progress: { task, fraction, message? } | null }
- *               { rescue }: the engine no longer works; the open documents, for the next worker
+ * An answer with `rescue`: the engine no longer works; the open documents, for the next worker
  */
 
 interface Call {
@@ -26,7 +27,7 @@ interface Call {
 
 if (process.env.POWERPDF_RESOURCES) setFontDirectory(`${process.env.POWERPDF_RESOURCES}/fonts`)
 
-const sessions = new Sessions()
+const sessions = new Sessions(new Recovery(process.env.POWERPDF_RECOVERY || null, process.env.POWERPDF_KEEP_UNSAVED !== '0'))
 const port = process.parentPort
 
 function progress(task: string, doc?: string) {
@@ -94,7 +95,7 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   signatures: (id: string) => sessions.signatures(id),
   documentFonts: (id: string) => sessions.documentFonts(id),
   detectFields: (id: string, page: number) => sessions.detectFields(id, page),
-  runBatch: (files: string[], steps: never, output: never) => stoppable('batch', (signal) => runBatch(files, steps, output, progress('batch'), signal)),
+  runBatch: (files: string[], steps: never, output: never, part: never) => stoppable('batch', (signal) => runBatch(files, steps, output, progress('batch'), signal, part)),
   formFields: (id: string, page?: number) => sessions.formFields(id, page),
   redactFind: (id: string, query: never) => sessions.redactFind(id, query),
   redactMarks: (id: string) => sessions.redactMarks(id),
@@ -104,6 +105,17 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   newBlank: (width: number, height: number, count: number, name: string) => sessions.newBlank(width, height, count, name),
   openCopy: (path: string, name: string) => sessions.openCopy(path, name),
   split: (id: string, ranges: Array<[number, number]>, folder: string) => sessions.split(id, ranges, folder),
+  splitBySize: (id: string, limit: number, folder: string) => stoppable(`apply:${id}`, (signal) => sessions.splitBySize(id, limit, folder, { progress: progress('split', id), signal })),
+  blankPages: (id: string) => sessions.blankPages(id),
+  attachments: (id: string) => sessions.attachments(id),
+  saveAttachment: (id: string, index: number, path: string) => sessions.saveAttachment(id, index, path),
+  saveAttachments: (id: string, folder: string) => sessions.saveAttachments(id, folder),
+  // unsaved work of an earlier run (§163)
+  recoverable: () => sessions.recoverable(),
+  recover: (id: string, password?: string) => sessions.recover(id, password),
+  discardRecovered: (ids: string[]) => sessions.recovery.discard(ids),
+  keepUnsaved: (on: boolean) => sessions.recovery.setOn(on),
+  flushUnsaved: () => sessions.recovery.flush(),
   // image tools (decisions §69)
   imageDescribe: (path: string, size?: number) => imageDescribe(path, size),
   imageMetadata: (path: string) => imageMetadata(path),
@@ -141,30 +153,32 @@ const collectSoon = (): void => {
  * the next one then hangs.
  */
 let handedOver = false
-function checkEngine(doc?: string): void {
-  if (handedOver || !engineBroken()) return
+function checkEngine(doc?: string): { rescue?: unknown } {
+  if (handedOver || !engineBroken()) return {}
   handedOver = true
-  port.postMessage({ rescue: sessions.rescue(doc) })
+  return { rescue: sessions.rescue(doc) }
 }
 
 port.on('message', async (event: { data: Call }) => {
   if (handedOver) return
   const { id, method, args } = event.data
   const doc = typeof args[0] === 'string' ? args[0] : undefined
+  let answer: Record<string, unknown>
   try {
     const fn = methods[method]
     if (!fn) throw new PdfError('bad-arguments', `Unknown method ${method}`)
     const value = await (fn as (...a: unknown[]) => unknown)(...args)
-    port.postMessage({ id, ok: true, value })
+    answer = { id, ok: true, value }
   } catch (error) {
     const sent = apiError(error)
     if (sent.code === 'internal') console.error(`worker: ${method} failed`, error)
-    port.postMessage({ id, ok: false, error: sent })
-  } finally {
-    if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
-    checkEngine(doc)
-    collectSoon()
+    answer = { id, ok: false, error: sent }
   }
+  if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'splitBySize' || method === 'imageRun') port.postMessage({ progress: null })
+  // With the answer, so that whoever waits for it and asks again asks the new engine.
+  port.postMessage({ ...answer, ...checkEngine(doc) })
+  if (!handedOver) sessions.keepUnsaved()
+  collectSoon()
 })
 
 port.postMessage({ ready: true })

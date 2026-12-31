@@ -1,8 +1,8 @@
 import { FolderOpen, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { parseRanges } from '@shared/pagelist'
-import type { Key } from '../i18n'
-import { apply, authorize, openTool, useT, writeFiles, type DocView } from '../store'
+import { formatBytes, type Key } from '../i18n'
+import { apply, authorize, openTool, splitBySize, useStore, useT, writeFiles, type DocView } from '../store'
 import { Button, Check, Field, NumberInput, Segmented, Select, TextInput } from '../components/ui'
 import { PageScopeField, ToolFooter, usePageScope } from './common'
 import { lockedOut, protectHintKey, type ProtectMode } from './protectNotes'
@@ -169,11 +169,18 @@ async function chooseFolder(): Promise<string | null> {
 export function SplitTool({ view }: { view: DocView }) {
   const t = useT()
   const count = view.info.pages.length
-  const [mode, setMode] = useState<'each' | 'every' | 'ranges'>('every')
+  const [mode, setMode] = useState<'each' | 'every' | 'ranges' | 'size'>('every')
+  const language = useStore((s) => s.settings?.language ?? 'en')
+  const [megabytes, setMegabytes] = useState(10)
+  // Counted in thousands, the smaller of the two ways, so a part fits whichever way a limit is meant.
+  const limit = megabytes * 1_000_000
+  const small = view.info.bytes <= limit
   const [every, setEvery] = useState(Math.min(2, count))
   const [text, setText] = useState('')
   const ranges: Array<[number, number]> | null =
-    mode === 'each'
+    mode === 'size'
+      ? null
+      : mode === 'each'
       ? Array.from({ length: count }, (_, i): [number, number] => [i, i])
       : mode === 'every'
         ? Array.from({ length: Math.ceil(count / every) }, (_, i): [number, number] => [i * every, Math.min(count, (i + 1) * every) - 1])
@@ -187,7 +194,8 @@ export function SplitTool({ view }: { view: DocView }) {
           options={[
             { value: 'every', label: t('splitEvery') },
             { value: 'each', label: t('splitEach') },
-            { value: 'ranges', label: t('splitRanges') }
+            { value: 'ranges', label: t('splitRanges') },
+            { value: 'size', label: t('split.bySize') }
           ]}
         />
       </Field>
@@ -201,15 +209,24 @@ export function SplitTool({ view }: { view: DocView }) {
           <TextInput dir="ltr" value={text} onChange={(e) => setText(e.target.value)} placeholder="1-3, 4-10, 11-" />
         </Field>
       )}
+      {mode === 'size' && (
+        <>
+          <Field label={t('split.limit')} hint={t('split.limitHint')}>
+            <NumberInput value={megabytes} onChange={(v) => setMegabytes(Math.min(4000, Math.max(0.1, v)))} min={0.1} max={4000} suffix={language === 'ar' ? 'م.ب' : 'MB'} />
+          </Field>
+          <p className="text-[12px] text-muted">{small ? t('split.already', { size: formatBytes(language, view.info.bytes) }) : t('split.now', { size: formatBytes(language, view.info.bytes) })}</p>
+        </>
+      )}
       {ranges && <p className="text-[12px] text-muted">{t('willCreate', { count: ranges.length })}</p>}
       <ToolFooter>
         <Button
           variant="primary"
           icon={<FolderOpen size={15} />}
-          disabled={!ranges || ranges.length === 0}
+          disabled={mode === 'size' ? small : !ranges || ranges.length === 0}
           onClick={async () => {
             const folder = await chooseFolder()
-            if (folder && ranges) await writeFiles(() => window.api.split(view.info.id, ranges, folder), t('tool.split'), folder)
+            if (folder && mode === 'size') await splitBySize(view.info.id, limit, folder)
+            else if (folder && ranges) await writeFiles(() => window.api.split(view.info.id, ranges, folder), t('tool.split'), folder)
           }}
         >
           {t('act.split')}

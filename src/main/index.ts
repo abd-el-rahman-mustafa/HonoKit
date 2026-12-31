@@ -4,7 +4,7 @@ import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { APP_ID, BRAND, isProjectUrl, systemLabel } from '@shared/brand'
-import { IPC, pageAddress, type DocInfo, type Progress, type Result, type Settings, type ShareFile, type UpdateState } from '@shared/ipc'
+import { IPC, pageAddress, type AttachmentInfo, type BatchResult, type DocInfo, type Progress, type RecoverableDoc, type Result, type Settings, type ShareFile, type UpdateState } from '@shared/ipc'
 import { OpSchema } from '@shared/ops'
 import { READABLE_EXTENSIONS } from '@shared/imageFormats'
 import { openRequests, PICTURE_EXTENSIONS, sortPictures, type OpenRequest } from '@shared/opening'
@@ -22,6 +22,9 @@ import { addPersonalWord, spellerFor } from './spell'
 import { mayInstallUpdate, type UnsavedState } from './installguard'
 import { Updater } from './updater'
 import { WorkerClient } from './worker-client'
+import { batchFiles } from './batchfiles'
+import { forgetReading, noteReading, startPage } from './reading'
+import { clearRecovery, decided, offered, recoveryFolder } from './recovery'
 import { WrittenFiles } from './written'
 import { printerPreferences, printers, printPages } from './print'
 import { acquireFromScanner, scanFolder } from './scanner'
@@ -90,6 +93,7 @@ const send = (channel: string, value: unknown): void => {
 
 const worker = new WorkerClient(
   resources,
+  () => ({ POWERPDF_RECOVERY: recoveryFolder(), POWERPDF_KEEP_UNSAVED: getSettings().incognito ? '0' : '1' }),
   (p: Progress | null) => send(IPC.progress, p),
   (now) => send(IPC.engine, now)
 )
@@ -227,8 +231,31 @@ async function readyToShare(path: string): Promise<ShareFile['mail']> {
   return mail
 }
 
+/** Stop on a batch, also when it comes between two of its files. */
+let batchStopped = false
+
 const handlers: Record<string, (...args: unknown[]) => unknown> = {
-  open: (path, password) => worker.call('open', pdfPath.parse(path), z.string().max(127).optional().parse(password)).then(remember),
+  open: async (path, password) => {
+    const r = await worker.call<DocInfo>('open', pdfPath.parse(path), z.string().max(127).optional().parse(password))
+    await remember(r)
+    return r.ok && r.value.path ? { ok: true, value: { ...r.value, startPage: startPage(r.value.path, r.value.pages.length) } } : r
+  },
+  readingAt: (path, page) => noteReading(z.string().max(4000).refine((p) => isAbsolute(p)).parse(path), z.number().int().min(0).parse(page)),
+  recoverable: async () => {
+    const r = await worker.call<RecoverableDoc[]>('recoverable')
+    if (r.ok) offered(r.value.map((d) => d.id))
+    return r
+  },
+  recover: async (docId, password) => {
+    const r = await worker.call<DocInfo>('recover', id.parse(docId), z.string().max(127).optional().parse(password))
+    if (r.ok) decided([r.value.id])
+    return r
+  },
+  discardRecovered: (ids) => {
+    const list = z.array(id).max(1000).parse(ids)
+    decided(list)
+    return worker.call('discardRecovered', list)
+  },
   close: (docId) => worker.call('close', id.parse(docId)),
   fileThumbnail: (path, width) => worker.call('fileThumbnail', pdfPath.parse(path), z.number().min(40).max(600).parse(width)),
   apply: (docId, op) => {
@@ -490,7 +517,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     await shell.openExternal(`https://www.google.com/search?q=${encodeURIComponent(`"${font}" font download`)}`)
   },
   detectFields: (docId, page) => worker.call('detectFields', id.parse(docId), z.number().int().min(0).parse(page)),
-  runBatch: (files, steps, output) => {
+  runBatch: async (files, steps, output) => {
     const step = z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('compress'), level: z.enum(['low', 'medium', 'high']) }),
       z.object({ kind: z.literal('ocr'), language: z.enum(['auto', 'ar', 'en']) }),
@@ -500,15 +527,22 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
       z.object({ kind: z.literal('protect'), password: z.string().min(1).max(127) }),
       z.object({ kind: z.literal('convert'), format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'txt']), layout: z.enum(['exact', 'flow', 'deck']).optional() })
     ])
-    return worker.call(
-      'runBatch',
-      // A file moved or deleted since it was listed fails alone, with its reason, not the whole run.
-      z.array(z.string().refine((p) => isAbsolute(p) && PDF_EXTENSIONS.has(extname(p).toLowerCase()))).min(1).max(2000).parse(files),
-      z.array(step).min(1).max(20).parse(steps),
-      z.object({ folder: z.string().refine((p) => isAbsolute(p)).nullable(), suffix: z.string().max(60).refine((s) => !/[\/:*?"<>|]/.test(s)) }).parse(output)
-    )
+    // A file moved or deleted since it was listed fails alone, with its reason, not the whole run.
+    const list = z.array(z.string().refine((p) => isAbsolute(p) && PDF_EXTENSIONS.has(extname(p).toLowerCase()))).min(1).max(2000).parse(files)
+    const chain = z.array(step).min(1).max(20).parse(steps)
+    const to = z.object({ folder: z.string().refine((p) => isAbsolute(p)).nullable(), suffix: z.string().max(60).refine((s) => !/[\/:*?"<>|]/.test(s)) }).parse(output)
+    batchStopped = false
+    try {
+      const value = await batchFiles(list, () => batchStopped, (file, part) => worker.call<BatchResult[]>('runBatch', [file], chain, to, part))
+      return { ok: true, value }
+    } finally {
+      send(IPC.progress, null)
+    }
   },
-  stopBatch: () => worker.call('cancel', 'batch'),
+  stopBatch: () => {
+    batchStopped = true
+    return worker.call('cancel', 'batch')
+  },
   pdfsIn: async (folder) => {
     const dir = z.string().refine((p) => isAbsolute(p)).parse(folder)
     const names = await readdir(dir).catch(() => [] as string[])
@@ -577,6 +611,23 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     return listTemplates()
   },
   split: (docId, ranges, target) => worker.call('split', id.parse(docId), z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).min(1).max(10_000).parse(ranges), folder.parse(target)),
+  splitBySize: (docId, limit, target) => worker.call('splitBySize', id.parse(docId), z.number().int().min(10_000).max(4_000_000_000).parse(limit), folder.parse(target)),
+  blankPages: (docId) => worker.call('blankPages', id.parse(docId)),
+  attachments: (docId) => worker.call('attachments', id.parse(docId)),
+  saveAttachments: async (docId, index) => {
+    const doc = id.parse(docId)
+    const one = z.number().int().min(0).nullable().parse(index)
+    if (one === null) {
+      const r = smokeFolder ? { canceled: false, filePaths: [join(smokeFolder, 'attachments')] } : await pickOpen(window!, { properties: ['openDirectory', 'createDirectory'] })
+      return r.canceled || !r.filePaths[0] ? { ok: true, value: [] } : worker.call('saveAttachments', doc, r.filePaths[0])
+    }
+    // The name comes from the document itself, already made safe (engine/attachments.ts).
+    const list = await worker.call<AttachmentInfo[]>('attachments', doc)
+    if (!list.ok) return list
+    const name = list.value[one]?.name ?? 'attachment'
+    const r = smokeFolder ? { canceled: false, filePath: join(smokeFolder, name) } : await pickSave(window!, { defaultPath: name })
+    return r.canceled || !r.filePath ? { ok: true, value: [] } : worker.call('saveAttachment', doc, one, r.filePath)
+  },
   printers: async () => ({ ok: true, value: await printers() }),
   // The printer's own preferences window, only for a printer Windows lists (the name is passed as one argument, no shell).
   printerPreferences: async (name) => {
@@ -710,6 +761,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
         places: z.array(PlaceSchema.refine((p) => isAbsolute(p.path), 'not an absolute folder')).max(30),
         defaultZoom: z.enum(['width', 'page', '100']),
         spellCheck: z.boolean(),
+        resumePage: z.boolean(),
         trustedLinkHosts: z.array(z.string().min(1).max(253)).max(MAX_TRUSTED_HOSTS),
         workflows: z.array(z.object({ name: z.string().min(1).max(100), steps: z.array(z.any()).max(20), suffix: z.string().max(60) })).max(50)
       })
@@ -717,11 +769,20 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
       .parse(patch)
     const before = getSettings()
     const next: Settings = updateSettings(p)
-    if (next.incognito !== before.incognito) forgetUnwrittenFolder()
+    if (next.incognito !== before.incognito) {
+      forgetUnwrittenFolder()
+      void worker.call('keepUnsaved', !next.incognito)
+    }
+    if (before.resumePage && !next.resumePage) forgetReading()
     if (next.checkForUpdates !== before.checkForUpdates) updater.schedule(BRAND.online && next.checkForUpdates)
     return next
   },
-  forgetRecent: (path, kind) => forgetRecent(z.string().optional().parse(path), z.enum(['pdf', 'image']).optional().parse(kind)),
+  forgetRecent: (path, kind) => {
+    const file = z.string().optional().parse(path)
+    const of = z.enum(['pdf', 'image']).optional().parse(kind)
+    if (of !== 'image') forgetReading(file)
+    return forgetRecent(file, of)
+  },
   places: () => {
     const linked = getSettings().places.filter((p) => exists(p.path)).map((p) => ({ ...p, kind: 'folder' as const, detected: false }))
     return [...detectedPlaces(), ...linked]
@@ -851,6 +912,17 @@ function createWindow(): void {
       window?.close()
     }
   })
+  // The page itself stopped (out of memory, a graphics driver): it starts again and offers the unsaved
+  // work, which the worker, a process of its own, still has and writes out first.
+  window.webContents.on('render-process-gone', async (_event, details) => {
+    if (details.reason === 'clean-exit' || !window) return
+    console.error(`window: ${details.reason}`)
+    rendererReady = false
+    unsaved = { ...unsaved, count: 0 }
+    await Promise.race([worker.call('flushUnsaved'), new Promise((resolve) => setTimeout(resolve, 10_000))])
+    worker.restart()
+    if (window && !window.isDestroyed()) window.reload()
+  })
   window.on('closed', () => {
     window = null
     rendererReady = false
@@ -897,6 +969,12 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+// Not sent when Windows shuts down or ends the app: then the copies of unsaved work stay.
+app.on('quit', () => {
+  worker.stop()
+  clearRecovery()
 })
 
 app.on('window-all-closed', () => {

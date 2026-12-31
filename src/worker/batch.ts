@@ -16,6 +16,8 @@ import { apiError } from './apiError'
  * written under a new name — beside the original or in a chosen folder — so no original is
  * ever overwritten. One file failing does not stop the others. Stopped (`signal`), the file in
  * hand is dropped, or finished when it is already past its steps, and the results so far are returned.
+ * The main process asks for the files one by one (`part`: this one's place among them all), so that a
+ * file that breaks the engine costs only itself: a new engine goes on with the next (§163).
  */
 
 /** What went wrong with one file, named so the interface has its own words for it. */
@@ -52,7 +54,7 @@ function freeName(folder: string, stem: string, ext: string): string {
   return path
 }
 
-export async function runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }, progress: (fraction: number, message?: string) => void, signal?: AbortSignal): Promise<BatchResult[]> {
+export async function runBatch(files: string[], steps: BatchStep[], output: { folder: string | null; suffix: string }, progress: (fraction: number, message?: string) => void, signal?: AbortSignal, part = { at: 0, of: files.length }): Promise<BatchResult[]> {
   const results: BatchResult[] = []
   /** Lets Stop's message in (most steps hold the thread), and ends here once it came. */
   const stopPoint = async (): Promise<void> => {
@@ -62,7 +64,7 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
   const convert = steps.find((s): s is Extract<BatchStep, { kind: 'convert' }> => s.kind === 'convert')
   const changes = steps.filter((s) => s.kind !== 'convert')
   for (const [i, file] of files.entries()) {
-    progress(i / files.length, `${i + 1}/${files.length} · ${basename(file)}`)
+    progress((part.at + i) / part.of, `${part.at + i + 1}/${part.of} · ${basename(file)}`)
     let current: BatchStep['kind'] | undefined
     try {
       await stopPoint()
@@ -122,6 +124,6 @@ export async function runBatch(files: string[], steps: BatchStep[], output: { fo
       results.push({ input: file, error: reasonOf(error, current), ...(current ? { step: current } : {}) })
     }
   }
-  progress(1)
+  progress((part.at + files.length) / part.of)
   return results
 }

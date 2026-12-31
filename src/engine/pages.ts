@@ -1061,7 +1061,8 @@ export function partOf(bytes: Uint8Array, pages: number[], password?: string): U
   return compacted(keepPages(withoutSignatures(bytes, password), pages, password), password)
 }
 
-function withoutSignatures(bytes: Uint8Array, password?: string): Uint8Array {
+/** The document with its signatures taken off when it has any (see `partOf`), otherwise these very bytes. */
+export function withoutSignatures(bytes: Uint8Array, password?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
     if (!isSigned(doc)) return bytes

@@ -1,11 +1,11 @@
 import clsx from 'clsx'
-import { ChevronDown, ChevronRight, Ellipsis, Globe, Lock, ShieldAlert, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Download, Ellipsis, Globe, Lock, Paperclip, ShieldAlert, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MarkupInfo, OutlineItem } from '@shared/ipc'
 import { menuTargets, pickHow, pickPages, type PickHow } from '@shared/pagelist'
 import { commentThreads } from '@shared/threads'
 import { formatBytes, hasKey } from '../i18n'
-import { apply, deletePagesAsking, goToDestination, goToPage, openTool, openWebLink, quickTool, replaceAll, replaceCurrent, runSearch, showHit, stepSearch, tc, updateView, useStore, useT, type DocView } from '../store'
+import { apply, deletePagesAsking, goToDestination, goToPage, openTool, openWebLink, quickTool, replaceAll, replaceCurrent, runSearch, saveAttachments, showHit, stepSearch, tc, updateView, useStore, useT, type DocView } from '../store'
 import { openMenu, useMenuOpen } from './ContextMenu'
 import { pageEntries } from './menus'
 import { PageCheck } from './Organizer'
@@ -30,6 +30,7 @@ export function SidePanel({ view, start }: { view: DocView; start?: boolean }) {
         {view.side === 'bookmarks' && <BookmarkList key={view.info.id} view={view} />}
         {view.side === 'search' && <SearchResults view={view} />}
         {view.side === 'comments' && <MarkupList key={view.info.id} view={view} />}
+        {view.side === 'attachments' && <AttachmentList view={view} />}
         {view.side === 'info' && <DocumentInfo view={view} />}
       </div>
     </aside>
@@ -647,6 +648,59 @@ function MarkupList({ view }: { view: DocView }) {
             })}
         </section>
       ))}
+    </div>
+  )
+}
+
+/** The files attached to the document or pinned to a page (§163): saved, never opened from here. */
+function AttachmentList({ view }: { view: DocView }) {
+  const t = useT()
+  const language = useStore((s) => s.settings?.language ?? 'en')
+  const files = view.attached ?? []
+  const id = view.info.id
+  if (files.length === 0) return <p className="p-4 text-[12px] text-muted">{t('attach.none')}</p>
+  return (
+    <div className="flex flex-col gap-1 p-2" data-attachments="">
+      {files.map((f) => {
+        const kind = /\.[^.\s]{1,8}$/.exec(f.name)?.[0] ?? ''
+        return (
+        <div key={f.index} className="flex items-center gap-2 rounded-lg py-1.5 ps-2 pe-1 hover:bg-surface-2">
+          <Paperclip size={15} className="shrink-0 text-muted" aria-hidden="true" />
+          <div className="flex min-w-0 flex-1 flex-col">
+            {/* The kind of file always shows; the name before it keeps its own direction. */}
+            <span className="flex min-w-0 text-[13px]" dir="ltr" title={f.name}>
+              <bdi className="truncate">{kind ? f.name.slice(0, -kind.length) : f.name}</bdi>
+              <span className="shrink-0">{kind}</span>
+            </span>
+            <span className="text-[11px] text-muted">
+              {f.size !== null && formatBytes(language, f.size)}
+              {f.size !== null && f.page !== null && ' · '}
+              {f.page !== null && (
+                <button type="button" className="text-accent hover:underline focus-visible:outline-2 focus-visible:outline-focus" onClick={() => goToPage(id, f.page!)}>
+                  {t('pageN', { n: f.page + 1 })}
+                </button>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            title={t('attach.save', { name: f.name })}
+            aria-label={t('attach.save', { name: f.name })}
+            onClick={() => void saveAttachments(id, f.index)}
+            data-attachment-save={f.index}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-focus"
+          >
+            <Download size={16} />
+          </button>
+        </div>
+        )
+      })}
+      {files.length > 1 && (
+        <Button className="mx-2 mt-2" icon={<Download size={15} />} onClick={() => void saveAttachments(id, null)} data-attachment-save="all">
+          {t('attach.saveAll')}
+        </Button>
+      )}
+      <p className="px-2 pt-2 text-[12px] leading-relaxed text-muted">{t('attach.careful')}</p>
     </div>
   )
 }
