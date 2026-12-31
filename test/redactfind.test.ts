@@ -3,7 +3,7 @@ import fontkit from '@pdf-lib/fontkit'
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib'
 import { describe, expect, it } from 'vitest'
 import { free, openPdf } from '@engine/mupdf'
-import { findToRedact, type RedactPattern } from '@engine/redact'
+import { applyRedactions, findToRedact, markForRedaction, type RedactPattern } from '@engine/redact'
 import { extractLines, extractText, foldString, matchUnits, searchLines } from '@engine/text'
 import { applyOperation } from '@ops/index'
 import { makeImagePdf } from './fixtures'
@@ -188,5 +188,116 @@ describe('Nothing found in pages without text', () => {
     expect(find(bytes, ['absent']).noText).toBe(2)
     // Something found: the results speak for themselves.
     expect(find(bytes, ['searched']).noText).toBe(0)
+  })
+})
+
+describe('Numbers and names as they are typeset', () => {
+  const DASHES = [0x2010, 0x2011, 0x2013, 0x2014, 0x2212, 0xff0d, 0xfe63]
+
+  it('finds a number and a name written with any dash', async () => {
+    for (const code of DASHES) {
+      const bytes = await pdfReading('4111~1111~1111~1111, +971~50~123~4567, 1990~04~12, Al~Ahmad', { '~': code })
+      const id = await pdfReading('784~1990~1234567~1', { '~': code })
+      expect(find(bytes, [], false, ['card', 'phone', 'date']).hits.map((h) => h.text.replace(/\D/g, '')), code.toString(16)).toEqual(['4111111111111111', '971501234567', '19900412'])
+      expect(find(id, [], false, ['emiratesId']).hits).toHaveLength(1)
+      expect(find(bytes, ['Al-Ahmad']).hits).toHaveLength(1)
+      expect(findCount(bytes, 'al-ahmad')).toBe(1)
+    }
+  })
+
+  it('finds a card number in full-width digits', async () => {
+    const wide = Object.fromEntries([...'0123456789'].map((d, i) => [d, 0xff10 + i]))
+    expect(find(await pdfReading('Card 4111-1111-1111-1111', wide), [], false, ['card']).hits).toHaveLength(1)
+  })
+
+  it('finds a word broken with a hyphen at the end of a line, and takes all of it', async () => {
+    const bytes = await pdfWith([['The report was sent to Moham-', 'med Khalid and to his office', 'by Mrs Salma Al-', 'Ahmad on Monday']])
+    for (const [word, parts] of [['Mohammed', 2], ['Mohammed Khalid', 2], ['Al-Ahmad', 2], ['Moham', 1], ['med Khalid', 1]] as const) {
+      const { hits } = find(bytes, [word])
+      expect(hits, word).toHaveLength(1)
+      expect(hits[0]!.boxes, word).toHaveLength(parts)
+      expect(findCount(bytes, word), word).toBe(1)
+    }
+    const boxes = find(bytes, ['Mohammed']).hits[0]!.boxes.map((box) => ({ page: 0, box, fit: true }))
+    const out = await applyRedactions(markForRedaction(bytes, boxes), { fill: [0, 0, 0], sanitize: false })
+    const doc = openPdf(out.bytes)
+    const text = extractText(doc, 0)
+    free(doc)
+    expect(text.replace(/\s+/g, ' ')).toBe('The report was sent to Khalid and to his office by Mrs Salma Al- Ahmad on Monday')
+  })
+
+  it('reads past a soft hyphen, inside a line and at its end', async () => {
+    const bytes = await pdfReading('to Mr Moham~med Khalid', { '~': 0xad })
+    expect(find(bytes, ['Mohammed']).hits).toHaveLength(1)
+    expect(findCount(bytes, 'mohammed khalid')).toBe(1)
+  })
+
+  it('does not join a dash that stands alone, or numbers', async () => {
+    const bytes = await pdfWith([['The total is 12-', '34 for the one -', 'two of them']])
+    expect(find(bytes, ['1234']).hits).toHaveLength(0)
+    expect(find(bytes, ['onetwo']).hits).toHaveLength(0)
+  })
+
+  it('knows the common ways to write a phone number', async () => {
+    const yes = ['04/1234567', '050/1234567', '050/123 4567', '+971/50/1234567', '(04) 1234567', '04 - 1234567', '800 12345', '600 540000', 'Tel 01012345678', 'Mobile: 010 1234 5678', '050 123 4567', '+44 20 7946 0958']
+    const no = ['2024/123456', 'Invoice 01012345678', '12800 12345', '1.800 2024', '123-45-6789', '04/12/2024']
+    const { hits } = find(await pdfWith([yes, no], { gap: 24 }), [], false, ['phone'])
+    expect(hits.filter((h) => h.page === 1).map((h) => h.text)).toEqual([])
+    expect(hits.map((h) => h.text.replace(/\D/g, ''))).toEqual(yes.map((y) => y.replace(/\D/g, '')))
+  })
+
+  it('knows a date with the year first or the month by name', async () => {
+    const yes = ['2026/10/05', '2026.10.5', '2026-10-05', '5/10/2026', '5 October 2026', '5th of Oct 2026', 'October 5, 2026', 'Sept. 12 2026', '05-Oct-2026']
+    const no = ['2026/13/05', '5 Octagon 2026', 'October 2026', 'May 2026', 'version 3.2026']
+    const { hits } = find(await pdfWith([yes, no], { gap: 24 }), [], false, ['date'])
+    expect(hits.filter((h) => h.page === 1).map((h) => h.text)).toEqual([])
+    expect(hits.map((h) => h.text)).toEqual(yes)
+  })
+
+  it.runIf(arabic)('knows Arabic month names, with either digits', async () => {
+    const pdf = await PDFDocument.create()
+    pdf.registerFontkit(fontkit)
+    const font = await pdf.embedFont(readFileSync(ARIAL), { subset: false })
+    const page = pdf.addPage([500, 400])
+    // Each word where it stands on a right-to-left line; numbers are drawn left to right.
+    const lines = [['5', 'أكتوبر', '2026'], ['05', 'اكتوبر', '2026'], ['12', 'من', 'شهر', 'يناير', '2026'], ['3', 'تشرين', 'الثاني', '2025'], ['3', 'شهور', '2025']]
+    lines.forEach((words, i) => {
+      let x = 470
+      for (const w of words) {
+        x -= font.widthOfTextAtSize(w, 14)
+        page.drawText(w, { x, y: 350 - i * 26, size: 14, font })
+        x -= font.widthOfTextAtSize(' ', 14)
+        page.drawText(' ', { x, y: 350 - i * 26, size: 14, font })
+      }
+    })
+    const { hits } = find(new Uint8Array(await pdf.save()), [], false, ['date'])
+    expect(hits).toHaveLength(4)
+  })
+
+  it.runIf(arabic)('reads a number that comes out of the file in pieces, with Arabic beside it or alone', async () => {
+    const pdf = await PDFDocument.create()
+    pdf.registerFontkit(fontkit)
+    const font = await pdf.embedFont(readFileSync(ARIAL), { subset: false })
+    const page = pdf.addPage([500, 400])
+    /** Each piece drawn by itself, from the right, as office programs write a right-to-left line. */
+    const row = (pieces: string[], y: number): void => {
+      let x = 470
+      for (const w of pieces) {
+        x -= font.widthOfTextAtSize(w, 14)
+        page.drawText(w, { x, y, size: 14, font })
+      }
+    }
+    row(['هوية', ' ', '1', '-', '1234567', '-', '1990', '-', '784'], 350)
+    row(['1', '-', '1234567', '-', '1990', '-', '784'], 320)
+    row(['هاتف', ' ', '1234567', '-', '04'], 290)
+    row(['رقم', ' ', '1234567', '-', '2024', '-', '784', '-', '99'], 260)
+    const bytes = new Uint8Array(await pdf.save())
+    const ids = find(bytes, [], false, ['emiratesId'])
+    expect(ids.hits.map((h) => h.text)).toEqual(['784-1990-1234567-1', '784-1990-1234567-1'])
+    for (const h of ids.hits) expect(h.boxes[0]![2] - h.boxes[0]![0]).toBeGreaterThan(font.widthOfTextAtSize('784-1990-1234567-1', 14) - 4)
+    expect(find(bytes, [], false, ['phone']).hits.map((h) => h.text)).toEqual(['04-1234567'])
+    // Searched as a word too, and counted once however many ways it can be read.
+    expect(find(bytes, ['784-1990-1234567-1']).hits).toHaveLength(2)
+    expect(find(bytes, ['هاتف']).hits).toHaveLength(1)
   })
 })

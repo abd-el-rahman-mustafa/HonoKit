@@ -1,4 +1,5 @@
 import type { mupdf, PdfDoc } from './mupdf'
+import { blockState, flatBlocks } from './textblocks'
 
 /**
  * Repairs a MuPDF 1.28 redaction bug (docs/decisions.md §58). When the first line of a text block
@@ -67,6 +68,9 @@ export function rewriteContents(doc: PdfDoc, pageIndex: number, fix: (source: st
  * Changed streams are written as new objects for this page only (see rewriteContents).
  */
 export function explicitLeading(doc: PdfDoc, pageIndex: number): number {
+  // First, text blocks that save and restore the state inside themselves (textblocks.ts).
+  const blocks = blockState()
+  rewriteContents(doc, pageIndex, (source) => flatBlocks(source, blocks))
   const state = { leading: 0, stack: [] as number[] }
   return rewriteContents(doc, pageIndex, (source) => explicitStream(source, state))
 }

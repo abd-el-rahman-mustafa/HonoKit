@@ -136,6 +136,8 @@ export function withoutUnmapped(text: string): string {
 export function foldChar(c: string, matchCase = false): string {
   // Tatweel, vowel marks, and zero-width characters (ZWSP, ZWNJ, ZWJ, BOM).
   if (c === 'ـ' || (c >= 'ً' && c <= 'ٟ') || c === 'ٰ' || c === '​' || c === '‌' || c === '‍' || c === '﻿') return ''
+  // A soft hyphen says only where a word may break.
+  if (c === '\u00ad') return ''
   // Alef with hamza above or below, with madda, and alef wasla: all to bare alef.
   if ('أإآٱ'.includes(c)) return 'ا'
   // Alef maksura to yeh: people type either.
@@ -158,14 +160,21 @@ export function foldQuery(s: string, matchCase = false): string {
   return foldString(s, matchCase).replace(/\s+/g, ' ').trim()
 }
 
-/** Arabic-Indic and Persian digits as Western ones, character for character. */
-export const westernDigits = (s: string): string => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+/** Arabic-Indic, Persian and full-width digits as Western ones, character for character. */
+export const westernDigits = (s: string): string =>
+  s
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\uff10-\uff19]/g, (d) => String(d.charCodeAt(0) - 0xff10))
 
-/** Each character as foldChar, and digits in any script alike: a number is found however it is typed. */
+/** Every dash and slash a typesetter uses as the one on the keyboard, character for character: nobody types the others. */
+export const typedMarks = (s: string): string => s.replace(/[\u2010-\u2015\u2043\u2212\ufe58\ufe63\uff0d]/g, '-').replace(/[\u2044\u2215\uff0f]/g, '/')
+
+/** Each character as foldChar, and digits, dashes and slashes of any kind alike: a number is found however it is typed. */
 export function foldString(s: string, matchCase = false): string {
   let out = ''
   for (const c of s) out += foldChar(c, matchCase)
-  return westernDigits(out)
+  return typedMarks(westernDigits(out))
 }
 
 /** How Find (and Replace) compares: letter case, and whether a match must be a whole word. */
@@ -272,16 +281,39 @@ export interface TextRun {
 }
 
 export function textRuns(lines: TextLine[], acrossLines = true): TextRun[] {
-  return runsOf(lines, acrossLines).map(textRun)
+  return runsOf(lines, acrossLines).map((l) => textRun(l))
 }
 
-function textRun(lines: TextLine[]): TextRun {
+/**
+ * How a word broken with a hyphen at the end of a line is read on: as it stands ("Moham- med"), as
+ * one word whose hyphen was only for the break ("Mohammed"), or as one that has it ("Al-Ahmad").
+ */
+type Broken = 'as it stands' | 'one word' | 'hyphenated'
+
+const BREAKS = /^[-\u2010\u00ad]$/
+const LETTER = /\p{L}/u
+
+/** Whether a line ends with a word broken at a hyphen that the next line goes on with. */
+function brokenAt(prev: TextLine, next: TextLine): boolean {
+  const shown = prev.glyphs.filter((g) => !isSpace(g.c))
+  const first = next.glyphs.find((g) => !isSpace(g.c))
+  return shown.length > 1 && !!first && BREAKS.test(shown[shown.length - 1]!.c) && LETTER.test(shown[shown.length - 2]!.c) && LETTER.test(first.c)
+}
+
+function textRun(lines: TextLine[], broken: Broken = 'as it stands'): TextRun {
   const units: string[] = []
   const where: TextRun['where'] = []
   lines.forEach((line, li) => {
     const before = units[units.length - 1]
     const first = line.glyphs[0]?.c
-    if (li > 0 && before !== undefined && first !== undefined && !/\s/.test(before) && !/\s/.test(first)) {
+    if (li > 0 && broken !== 'as it stands' && brokenAt(lines[li - 1]!, line)) {
+      // The hyphen and any space round the break count as nothing, but stay part of the match.
+      for (let k = units.length - 1; k >= 0; k--) {
+        const hyphen = BREAKS.test(units[k]!)
+        if (!hyphen || broken === 'one word') units[k] = ''
+        if (hyphen) break
+      }
+    } else if (li > 0 && before !== undefined && first !== undefined && !/\s/.test(before) && !/\s/.test(first)) {
       units.push(' ')
       where.push(null)
     }
@@ -313,11 +345,13 @@ export function matchRun(run: TextRun, find: (units: string[]) => Array<[number,
     })
   }
   const found = matchesIn(run)
-  if (!run.lines.some((l) => l.others)) return found
+  const ways: Broken[] = run.lines.some((l, i) => i > 0 && brokenAt(run.lines[i - 1]!, l)) ? ['one word', 'hyphenated'] : []
+  for (const way of ways) found.push(...matchesIn(textRun(run.lines, way)))
+  if (!ways.length && !run.lines.some((l) => l.others)) return found
   for (const way of ['ltr', 'rtl'] as const) {
     if (!run.lines.some((l) => l.others?.[way])) continue
     const lines = run.lines.map((l) => ({ ...l, glyphs: l.others?.[way] ?? l.glyphs }))
-    found.push(...matchesIn(textRun(lines)))
+    for (const broken of ['as it stands', ...ways] as const) found.push(...matchesIn(textRun(lines, broken)))
   }
   const kept = found.filter((m, i) => !found.some((o, j) => j !== i && (o.glyphs.size > m.glyphs.size || (j < i && o.glyphs.size === m.glyphs.size)) && [...m.glyphs].every((g) => o.glyphs.has(g))))
   // In the order the run reads, whichever reading found them.

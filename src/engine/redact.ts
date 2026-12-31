@@ -2,16 +2,20 @@ import { PDFDocument, rgb } from 'pdf-lib'
 import { BRAND } from '@shared/brand'
 import { explicitLeading } from './contentfix'
 import { PdfError } from './errors'
-import { removeFieldsOf } from './forms'
+import { dropXfa, removeFieldsOf } from './forms'
+import { ownFormResources } from './formresources'
+import { dropHiddenCopies } from './hiddencopies'
 import { removeThreads } from './markup'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
-import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, westernDigits, type RunMatch, type TextLine } from './text'
+import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, typedMarks, UNMAPPED, unreadable, westernDigits, type Glyph, type RunMatch, type TextLine } from './text'
 import { drawnResources, dropThumbnails, dropUnused, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
+import { liftStencils } from './stencils'
 import { lettersNear, type Letter } from './letters'
 import { cutClips } from './redactclips'
+import { rowReadings } from './rowreadings'
 import { centreInside, fittedMarks, mustGo, partlyMarked, removeMarkedText } from './redacttext'
 import { dropRemovedAnnotRefs } from './structtext'
 
@@ -36,6 +40,15 @@ export interface RedactHit {
 
 export type RedactPattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'
 
+/** The months by name, in English and Arabic (as used in the Gulf and Egypt, and in the Levant), as lines are folded for patterns. */
+const MONTH =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|' +
+  'يناير|فبراير|مارس|[أا]بريل|مايو|يوني[وه]|يولي[وه]|[أا]غسطس|سبتمبر|[أا]كتوبر|نوفمبر|ديسمبر|' +
+  'كانون (?:الثاني|ال[أا]ول)|شباط|[آا]ذار|نيسان|[أا]يار|حزيران|تموز|[آا]ب|[أا]يلول|تشرين (?:الثاني|ال[أا]ول))'
+const DAY = '(?:0?[1-9]|[12]\\d|3[01])'
+/** What says that the digits after it are a phone number, however they are grouped. */
+const PHONE_LABEL = '(?:\\b(?:tele?(?:phone)?|phone|mob(?:ile)?|fax|whatsapp|ph)\\b|هاتف|تلفون|تليفون|جوال|موبايل|محمول|فاكس|واتساب|واتس)'
+
 const PATTERNS: Record<RedactPattern, RegExp> = {
   // The name may hold an apostrophe (o'brien, typeset or not) but not start with one, so a quote
   // before the address stays outside and no part of the name stays readable.
@@ -45,13 +58,28 @@ const PATTERNS: Record<RedactPattern, RegExp> = {
   // A phone number is a whole run of digit groups: one reached through a separator from a digit
   // before it (the tail of a social security number, a card, a reference) is not one, nor is the
   // head of a run that goes on past it; otherwise the start of the longer number stayed readable.
-  phone: /(?<!\d[\s.-]?)(?:(?:(?:\+|\b00)971[\s.-]?|\b0)(?:5\d|[2-9])[\s.-]?\d{3}[\s.-]?\d{4}\b|(?:\+|\b00)\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,5})(?![\s.-]?\d)/g,
+  // The area code may stand in brackets or before a slash; 800 and 600 numbers have none; and after
+  // a word such as "Tel" any run of digits is one, so a reference number is not taken for a phone.
+  phone: new RegExp(
+    '(?<!\\d[\\s./-]?)(?:' +
+      '(?:(?:\\+|\\b00)971\\s?[./-]?\\s?(?:\\(0\\)\\s?)?|\\(?\\b0)(?:5\\d|[2-9])\\)?\\s?[./-]?\\s?\\d{3}[\\s.-]?\\d{4}\\b|' +
+      '(?:\\+|\\b00)\\d{1,3}[\\s./-]?\\(?\\d{1,4}\\)?(?:[\\s./-]?\\d{2,4}){2,5}|' +
+      '\\b[68]00[\\s-]?\\d{2,3}[\\s-]?\\d{3,4}\\b|' +
+      `(?<=${PHONE_LABEL}[^\\d\\n]{0,8})\\(?\\d(?:[\\s./()-]{0,2}\\d){6,14}` +
+      ')(?![\\s.-]?\\d)',
+    'g'
+  ),
   emiratesId: /\b784[\s-]?\d{4}[\s-]?\d{7}[\s-]?\d\b/g,
   // Case-insensitive because lines are matched folded; the checksum keeps it from matching words.
   iban: /\b[a-z]{2}\d{2}(?:\s?[a-z0-9]{4}){2,7}(?:\s?[a-z0-9]{1,4})?\b/gi,
   // A whole run of digit groups; cardEnd finds the card in it.
   card: /\b\d(?:[\s-]?\d)*\b/g,
-  date: /\b(?:\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2})\b/g
+  date: new RegExp(
+    '\\b(?:\\d{1,2}[/.-]\\d{1,2}[/.-](?:\\d{4}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{4}[/.-](?:0?[1-9]|1[0-2])[/.-]' + `${DAY}|` +
+      `${DAY}(?:st|nd|rd|th)?[\\s-]?(?:of |من |شهر |من شهر )?${MONTH}[.,،]?[\\s-]?(?:عام |سنة )?\\d{4}|` +
+      `${MONTH}\\.? ${DAY}(?:st|nd|rd|th)?,? \\d{4})\\b`,
+    'g'
+  )
 }
 
 /** Card numbers must pass the Luhn check, or every long number would be marked. */
@@ -125,7 +153,7 @@ function merged(ranges: Range[]): Range[] {
 /** A page's lines folded for the patterns alone: digits as Western, vowel marks out, spaces as one. */
 function foldForPatterns(units: string[]): { folded: string; map: number[] } {
   // Turkish İ and ı fold to i one for one (toLowerCase makes İ two characters).
-  const fold = (s: string): string => westernDigits(s).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
+  const fold = (s: string): string => typedMarks(westernDigits(s.replace(/\u00ad/g, ''))).replace(/[ً-ٰٟـ]/g, '').replace(/[İı]/g, 'i').toLowerCase().replace(/\s+/g, ' ')
   // Folding drops marks, so keep a map back to the line's characters.
   const map: number[] = []
   let folded = ''
@@ -181,6 +209,15 @@ export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: Re
   for (let p = 0; p < doc.countPages(); p++) {
     const lines = extractLines(doc, p)
     const found: Array<{ line: number; hit: RedactHit }> = []
+    // The letters each search has found so far, so that what a row's other readings add is only what is new.
+    const covered = new Map<string, Set<Glyph>>()
+    const cover = (what: string, m: RunMatch): boolean => {
+      const seen = covered.get(what) ?? new Set<Glyph>()
+      covered.set(what, seen)
+      const fresh = [...m.glyphs].some((g) => !/\s/.test(g.c) && !seen.has(g))
+      for (const g of m.glyphs) seen.add(g)
+      return fresh
+    }
     let lineOf = 0
     for (const run of textRuns(lines)) {
       const add = ({ run: read, range: [a, b] }: RunMatch): void => {
@@ -194,7 +231,10 @@ export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: Re
       for (const word of words) {
         const all = matchRun(run, (units) => merged(matchUnits(units.map(plain), word, { overlapping: true })))
         const chosen = query.wholeWords ? matchRun(run, (units) => merged(matchUnits(units.map(plain), word, { overlapping: true, wholeWords: true, wordChar: WORD_CHAR }))) : all
-        chosen.forEach(add)
+        chosen.forEach((m) => {
+          cover(`word ${word}`, m)
+          add(m)
+        })
         inside += all.filter((m) => !chosen.some((c) => [...m.glyphs].some((g) => c.glyphs.has(g)))).length
       }
       lineOf += run.lines.length
@@ -202,9 +242,20 @@ export function findToRedact(doc: PdfDoc, query: { words: string[]; patterns: Re
     if (query.patterns.length)
       textRuns(lines, false).forEach((run, i) => {
         for (const pattern of query.patterns)
-          for (const m of matchRun(run, (units) => patternRanges(foldForPatterns(units), pattern)))
+          for (const m of matchRun(run, (units) => patternRanges(foldForPatterns(units), pattern))) {
+            cover(pattern, m)
             found.push({ line: i, hit: { page: p, boxes: runBoxes(m.run, ...m.range), text: m.run.units.slice(m.range[0], m.range[1] + 1).join(''), context: lines[i]!.text.trim().slice(0, 120) } })
+          }
       })
+    for (const { line, readings } of rowReadings(lines))
+      for (const run of readings) {
+        const look = (what: string, ranges: (units: string[]) => Range[]): void => {
+          for (const m of matchRun(run, ranges))
+            if (cover(what, m)) found.push({ line, hit: { page: p, boxes: runBoxes(m.run, ...m.range), text: m.run.units.slice(m.range[0], m.range[1] + 1).join(''), context: run.lines[0]!.text.trim().slice(0, 120) } })
+        }
+        for (const pattern of query.patterns) look(pattern, (units) => patternRanges(foldForPatterns(units), pattern))
+        for (const word of words) look(`word ${word}`, (units) => merged(matchUnits(units.map(plain), word, { overlapping: true, ...(query.wholeWords ? { wholeWords: true, wordChar: WORD_CHAR } : {}) })))
+      }
     // Down the page, whatever found it.
     hits.push(...found.sort((x, y) => x.line - y.line).map((f) => f.hit))
     if (!hits.length && needsRecognition(doc, p, lines)) noText++
@@ -409,6 +460,7 @@ function sanitize(doc: PdfDoc): void {
       walk(outlines.get('First'), 0)
     }
   }
+  const files: number[] = []
   for (let p = 0; p < doc.countPages(); p++) {
     const page = doc.findPage(p)
     for (const key of ['AA', 'Metadata', 'PieceInfo', 'Thumb', 'AF']) page.delete(key)
@@ -422,9 +474,12 @@ function sanitize(doc: PdfDoc): void {
       if (!annot.isDictionary()) continue
       const type = annot.get('Subtype')
       if (type.isName() && type.asName() === 'FileAttachment') {
-        gone.add(i)
-        const popup = annot.get('Popup')
-        if (popup.isIndirect()) popups.add(popup.asIndirect())
+        if (annot.isIndirect()) files.push(annot.asIndirect())
+        else {
+          gone.add(i)
+          const popup = annot.get('Popup')
+          if (popup.isIndirect()) popups.add(popup.asIndirect())
+        }
         continue
       }
       disarm(annot)
@@ -437,6 +492,8 @@ function sanitize(doc: PdfDoc): void {
     }
     for (const i of [...gone].sort((a, b) => b - a)) annots.delete(i)
   }
+  // With what was said about it: a reply, or a pop-up, would keep the file in the document.
+  if (files.length) removeThreads(doc, files)
 }
 
 /**
@@ -449,7 +506,7 @@ function sanitize(doc: PdfDoc): void {
 function withoutOwnedHiddenData(bytes: Uint8Array, password?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
-    return stripOwnedHiddenData(doc) ? rewritten(doc) : bytes
+    return stripOwnedHiddenData(doc) ? rewritten(doc, password) : bytes
   } finally {
     free(doc)
   }
@@ -585,7 +642,11 @@ function removeCovered(doc: PdfDoc, pageIndex: number, boxes: Box[]): void {
   } finally {
     free(page)
   }
-  if (widgets.length) removeFieldsOf(doc, widgets)
+  if (widgets.length) {
+    removeFieldsOf(doc, widgets)
+    // The same form written in XFA holds the field's value too.
+    dropXfa(doc)
+  }
   // Their replies go too, also those on other pages (they may quote the redacted words).
   if (annots.length) removeThreads(doc, annots)
 }
@@ -651,13 +712,22 @@ function xobjectNames(doc: PdfDoc, pages: number[]): Map<number, Set<string>> {
  * The whole file written again, keeping only what is still used (R1). An incremental save
  * (what a signed file normally gets, §53) or the quick snapshot would keep the old content
  * streams — the redacted text — in the file, for anyone to read back.
+ *
+ * It is written twice. Copying one object's entries into another leaves both holding the same inner
+ * dictionary, and MuPDF's clean-up numbers what that names twice over: pictures, fonts and forms
+ * were lost from the saved file (measured on 1.28.1 and 1.28.6). Written plainly and opened again,
+ * every object has its own.
  */
-function rewritten(doc: PdfDoc): Uint8Array {
-  const buffer = doc.saveToBuffer('garbage=deduplicate,compress')
+function rewritten(doc: PdfDoc, password?: string): Uint8Array {
+  const plain = doc.saveToBuffer('compress')
+  let again: PdfDoc | undefined
+  let buffer: mupdf.Buffer | undefined
   try {
+    again = openPdf(new Uint8Array(plain.asUint8Array()), password)
+    buffer = again.saveToBuffer('garbage=deduplicate,compress')
     return new Uint8Array(buffer.asUint8Array())
   } finally {
-    free(buffer)
+    free(plain, buffer, again)
   }
 }
 
@@ -698,6 +768,8 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
         }
       }
       steady()
+      ownFormResources(doc, p)
+      liftStencils(doc, p)
       // The text first where a mark reaches into the lines beside it, so that they stay.
       const textDone = removeMarkedText(doc, p, boxes, letters, steady)
       const page = doc.loadPage(p) as mupdf.PDFPage
@@ -715,6 +787,7 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
       cutClips(doc, p, boxes)
       dropUnused(doc, p)
     }
+    dropHiddenCopies(doc, pages)
     // A reply to a mark goes with the mark (§102): left behind, its /IRT would keep the mark
     // dictionary — the area it covered, and who marked it — in the saved file.
     if (markObjects.length) removeThreads(doc, markObjects)
@@ -746,7 +819,7 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
     if (options.sanitize) sanitize(doc)
     // A removed comment's tag would still write it, its text included, into the file.
     dropRemovedAnnotRefs(doc)
-    const out = options.sanitize ? withoutOwnedHiddenData(rewritten(doc), password) : rewritten(doc)
+    const out = options.sanitize ? withoutOwnedHiddenData(rewritten(doc, password), password) : rewritten(doc, password)
     // Check the saved file: nothing readable is left under any mark.
     const check = openPdf(out, password)
     try {
