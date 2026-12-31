@@ -5,7 +5,9 @@ import { free, mupdf, openPdf, saveBytes } from '../mupdf'
 import { FontSet, measureLine, pageFrame, placeOverlay, type Frame } from '../stamp'
 import { countLetters, extractLines, HAS_TEXT } from '../text'
 import { cropImage, openOcr, type OcrEngine, type Reading, type RgbaImage } from './engine'
+import { inkColumns, type Span } from './ink'
 import { drawnName, OCR_TAG, ocrLayer } from './layer'
+import { readNumbersAgain } from './numbers'
 
 /**
  * Recognise text (docs/decisions.md §52), as Acrobat's "Recognize text": pages that are
@@ -37,9 +39,11 @@ const MAX_PIXELS = 36_000_000
 /** Pixels per point a page of this size (in points, as shown) is read at. */
 export const readScale = (width: number, height: number): number => Math.min(DPI / 72, Math.sqrt(MAX_PIXELS / Math.max(1, width * height)))
 
-export async function readLine(engine: OcrEngine, line: RgbaImage, language: OcrOptions['language']): Promise<Reading> {
+/** `numbers`: read the numbers of an Arabic line again on their own (off where the caller has them from elsewhere). */
+export async function readLine(engine: OcrEngine, line: RgbaImage, language: OcrOptions['language'], numbers = true): Promise<Reading> {
   if (language === 'en') return engine.read(line, 'latin')
   const arabic = await engine.read(line, 'arabic')
+  if (numbers && /[ء-ي]/.test(arabic.text)) return readNumbersAgain(engine, line, arabic)
   if (language === 'ar' || /[؀-ۿ]/.test(arabic.text)) return arabic
   // A confident Latin reading from the Arabic model (it reads Latin and digits too) is kept: it has
   // the spaces right, and a second model would double the time for every English line.
@@ -54,7 +58,7 @@ export async function readLine(engine: OcrEngine, line: RgbaImage, language: Ocr
   if (compact(clean.text) === compact(arabic.text)) {
     // …minus the spaces it invents: inside a number, and after a capital that starts a word ("T otal").
     const text = arabic.text.replace(/(\d) (?=\d)/g, '$1').replace(/(^|\s)([B-HJ-Z]) (?=[a-z])/g, '$1$2')
-    return { text, confidence: Math.max(clean.confidence, arabic.confidence) }
+    return { ...arabic, text, confidence: Math.max(clean.confidence, arabic.confidence) }
   }
   return clean.confidence >= arabic.confidence && clean.text ? clean : arabic
 }
@@ -193,12 +197,6 @@ export async function recogniseText(bytes: Uint8Array, options: OcrOptions, pass
   }
 }
 
-/** A stretch of a line, in pixels of the line picture (or points, once converted). */
-interface Span {
-  left: number
-  right: number
-}
-
 /**
  * Where the `count` words of a line are in its picture: the ink is found column by column, and
  * the widest `count − 1` gaps are the word breaks (gaps inside an Arabic word, between letters
@@ -206,43 +204,9 @@ interface Span {
  * that, or they are too narrow to be spaces: the caller then places the line as a whole.
  */
 function wordSpans(line: RgbaImage, count: number): Span[] | null {
-  const { data, width, height } = line
+  const { width, height } = line
   if (width < 2 || height < 2) return null
-  // Dark against light: Otsu's threshold over the line's grey levels.
-  const grey = new Uint8Array(width * height)
-  const histogram = new Array<number>(256).fill(0)
-  for (let i = 0; i < width * height; i++) {
-    const g = (data[i * 4]! * 299 + data[i * 4 + 1]! * 587 + data[i * 4 + 2]! * 114) / 1000
-    grey[i] = g
-    histogram[grey[i]!]!++
-  }
-  const total = width * height
-  let sum = 0
-  for (let g = 0; g < 256; g++) sum += g * histogram[g]!
-  let below = 0
-  let belowSum = 0
-  let best = 0
-  let threshold = 128
-  for (let g = 0; g < 256; g++) {
-    below += histogram[g]!
-    if (below === 0) continue
-    const above = total - below
-    if (above === 0) break
-    belowSum += g * histogram[g]!
-    const between = below * above * (belowSum / below - (sum - belowSum) / above) ** 2
-    if (between > best) {
-      best = between
-      threshold = g
-    }
-  }
-  // A column has ink when a few of its pixels are dark (a speck of dust is not a letter).
-  const least = Math.max(1, Math.round(height * 0.04))
-  const inked: boolean[] = []
-  for (let x = 0; x < width; x++) {
-    let dark = 0
-    for (let y = 0; y < height; y++) if (grey[y * width + x]! <= threshold) dark++
-    inked.push(dark >= least)
-  }
+  const inked = inkColumns(line)
   const first = inked.indexOf(true)
   const last = inked.lastIndexOf(true)
   if (first < 0) return null

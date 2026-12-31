@@ -186,7 +186,7 @@ async function withDigits(engine: OcrEngine, page: mupdf.Page, line: StyledLine,
     if (x1 - x0 < line.size * (groupLeft && groupRight ? 0.2 : 0.4)) return ''
     const image = drawn(page, line, x0, x1, [groupLeft ? x0 + margin : -Infinity, groupRight ? x1 - margin : Infinity])
     if (!image) return ''
-    const r = await readLine(engine, image, 'ar')
+    const r = await readLine(engine, image, 'ar', false)
     let text = r.text.replace(/\s+/g, ' ').trim()
     // Between two numbers the file draws a letter here (a digit would be in a group): a lone "و"
     // reads as "9", unsure of itself; the file has settled it, so its doubt does not count.
@@ -256,10 +256,11 @@ export async function readUnreadableLines(doc: PdfDoc, pages: PageLines[], optio
             left.push(line)
             continue
           }
-          const whole = await readLine(engine, image, 'auto')
+          // Numbers the file itself gives are put back below; others are read again on their own.
+          const groups = digitGroups(line, glyphs)
+          const whole = await readLine(engine, image, 'auto', groups.length === 0)
           let reading = { text: whole.text.replace(/\s+/g, ' ').trim(), confidence: whole.confidence }
           if (arabicLetter.test(reading.text)) {
-            const groups = digitGroups(line, glyphs)
             // No stretch read: the whole-line reading has its numbers in doubt, so the line stays a picture.
             if (groups.length) reading = (await withDigits(engine, page, line, groups)) ?? { text: '', confidence: 0 }
           }

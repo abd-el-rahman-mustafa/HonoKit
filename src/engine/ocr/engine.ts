@@ -24,9 +24,17 @@ export interface RgbaImage {
 
 export type Recogniser = 'arabic' | 'latin'
 
+/** A character the recogniser saw, and how far along the line picture it stands, in pixels. */
+export interface PlacedChar {
+  char: string
+  x: number
+}
+
 export interface Reading {
   text: string
   confidence: number
+  /** As seen, left to right; `text` is in reading order. */
+  chars: PlacedChar[]
 }
 
 export const OCR_MODELS = {
@@ -143,7 +151,8 @@ function withSpaces(chars: DecodedChar[]): string {
 export interface OcrEngine {
   /** `stopped`: checked between bands of a tall page; true ends the search for lines early (the caller then stops). */
   detectLines(image: RgbaImage, stopped?: () => boolean): Promise<TextBox[]>
-  read(line: RgbaImage, recogniser: Recogniser): Promise<Reading>
+  /** `stretch`: how much wider than its shape the line is read (`LINE_STRETCH` unless given). */
+  read(line: RgbaImage, recogniser: Recogniser, stretch?: number): Promise<Reading>
   release(): Promise<void>
 }
 
@@ -187,15 +196,19 @@ export async function openOcr(threads = 4): Promise<OcrEngine> {
       }
       return found.sort((a, b) => a.y - b.y || b.x - a.x)
     },
-    async read(line, recogniser) {
-      const width = Math.max(16, Math.round(((line.width * LINE_HEIGHT) / line.height) * LINE_STRETCH))
+    async read(line, recogniser, stretch = LINE_STRETCH) {
+      const width = Math.max(16, Math.round(((line.width * LINE_HEIGHT) / line.height) * stretch))
       const model = await session(recogniser === 'arabic' ? OCR_MODELS.arabic : OCR_MODELS.latin, true)
       const out = await run(model, toPlanes(line, width, LINE_HEIGHT, width, LINE_HEIGHT, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]), [1, 3, LINE_HEIGHT, width])
       const [, steps, classes] = out.dims as number[]
       const decoded = decodeCtc(out.data as Float32Array, steps!, classes!, alphabets[recogniser])
       // Arabic text comes out in visual order; a line with no Arabic letters is Latin, and spaced like Latin.
       const arabic = recogniser === 'arabic' && /[؀-ۿ]/.test(decoded.text)
-      return { text: arabic ? visualToLogical(decoded.text) : withSpaces(decoded.chars), confidence: decoded.confidence }
+      return {
+        text: arabic ? visualToLogical(decoded.text) : withSpaces(decoded.chars),
+        confidence: decoded.confidence,
+        chars: decoded.chars.map((c) => ({ char: c.char, x: ((c.step + 0.5) / steps!) * line.width }))
+      }
     },
     async release() {
       const opened = await Promise.allSettled(sessions.values())
