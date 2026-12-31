@@ -1,7 +1,7 @@
 import fontkit from '@pdf-lib/fontkit'
 import { beginText, endText, PDFDocument, PDFHexString, PDFNumber, PDFOperator, PDFOperatorNames, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze, setFillingRgbColor, setFontAndSize, setTextMatrix, StandardFonts, type PDFFont, type PDFName, type PDFPage } from 'pdf-lib'
 import type { ParagraphInfo } from '@shared/ipc'
-import { detectDirection, hasArabic, visualRuns } from './bidi'
+import { detectDirection, hasArabic, shapedParts, visualRuns } from './bidi'
 import { PdfError } from './errors'
 import { embedFace } from './fonts'
 import { systemFontBytes } from './systemFonts'
@@ -117,7 +117,7 @@ class Typesetter {
     }
     const chosen = this.chosenFont
     const chosenSet = chosen ? drawable(chosen) : null
-    const pick = async (runText: string, arabic: boolean): Promise<void> => {
+    const pick = async (runText: string, arabic: boolean, rtl: boolean): Promise<void> => {
       let f: PDFFont
       const fits = !!chosen && [...runText].every((c) => chosenSet!.has(c.codePointAt(0)!) || c === ' ')
       // The asked-for font lacks some of these letters: they are set in a matched font instead.
@@ -137,12 +137,12 @@ class Typesetter {
         if (!ok && count) this.dropped++
         return ok
       })
-      if (kept.length) out.push({ text: kept.join(''), font: f, width: f.widthOfTextAtSize(kept.join(''), style.size) })
+      for (const part of shapedParts(kept.join(''), rtl)) out.push({ text: part, font: f, width: f.widthOfTextAtSize(part, style.size) })
     }
     for (const run of visualRuns(text, base)) {
       const native = style.native
       if (!native) {
-        await pick(run.text, run.arabic)
+        await pick(run.text, run.arabic, run.rtl)
         continue
       }
       // Word by word: a word whose every letter the page's own font has is written with it;
@@ -159,17 +159,17 @@ class Typesetter {
         chunks.push({ own, text: chunk })
         i = j
       }
-      // An Arabic run is laid out right to left by the shaping engine — Arabic digits included, which
-      // is how a line read as "٩١" shows 19 again. Words in the page's own font follow the same order.
-      if (run.arabic) chunks.reverse()
+      // A right-to-left run is laid out from its end; a number, Arabic-Indic too, is a run of its own
+      // from left to right (§160).
+      if (run.rtl) chunks.reverse()
       for (const { own, text: chunk } of chunks) {
-        const shown = own && run.arabic ? [...chunk].reverse().join('') : chunk
+        const shown = own && run.rtl ? [...chunk].reverse().join('') : chunk
         if (own) out.push({ text: shown, font: null, native, width: nativeWidth(native, shown, this.nativeSize) })
         else {
           // Without the font installed or its file reusable, these words go to a stand-in; with
           // them, pick() says whether that font lacked letters.
           if (!this.chosenFont && chunk.trim()) this.substituted = true
-          await pick(chunk, run.arabic)
+          await pick(chunk, run.arabic, run.rtl)
         }
       }
     }
