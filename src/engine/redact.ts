@@ -296,13 +296,28 @@ export function markForRedaction(bytes: Uint8Array, marks: Array<{ page: number;
   }
 }
 
-/** Every mark waiting to be applied. */
+/**
+ * What a mark covers: a shape for each line of its phrase, as other programs write marks on text,
+ * or its rectangle. Only the shapes are taken out, so the rectangle around them, painted, hid words
+ * that stayed in the file (§157). A mark of no size covers nothing.
+ */
+function boxesOf(mark: mupdf.PDFAnnotation): Box[] {
+  const shapes = mark.hasQuadPoints() ? mark.getQuadPoints() : []
+  const boxes = shapes.map((q): Box => {
+    const xs = [q[0], q[2], q[4], q[6]]
+    const ys = [q[1], q[3], q[5], q[7]]
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  })
+  return (boxes.length ? boxes : [mark.getRect() as Box]).filter((b) => b[2] - b[0] > 0.01 && b[3] - b[1] > 0.01)
+}
+
+/** Every mark waiting to be applied, one box for each shape it has. */
 export function redactionMarks(doc: PdfDoc): Array<{ page: number; box: Box }> {
   const out: Array<{ page: number; box: Box }> = []
   for (let p = 0; p < doc.countPages(); p++) {
     const page = doc.loadPage(p) as mupdf.PDFPage
     try {
-      for (const a of page.getAnnotations()) if (a.getType() === 'Redact') out.push({ page: p, box: a.getRect() as Box })
+      for (const a of page.getAnnotations()) if (a.getType() === 'Redact') for (const box of boxesOf(a)) out.push({ page: p, box })
     } finally {
       free(page)
     }
@@ -328,13 +343,13 @@ function redactionMarkObjects(doc: PdfDoc, pages: number[]): number[] {
   return out
 }
 
-/** Removes the one mark at `box` (as `redactionMarks` gave it). */
+/** Removes the one mark with `box` (as `redactionMarks` gave it), all its shapes. */
 export function removeRedactionMark(bytes: Uint8Array, pageIndex: number, box: Box, password?: string): Uint8Array {
   const doc = openPdf(bytes, password)
   try {
     const page = doc.loadPage(pageIndex) as mupdf.PDFPage
     try {
-      const mark = page.getAnnotations().find((a) => a.getType() === 'Redact' && (a.getRect() as Box).every((v, i) => Math.abs(v - box[i]!) < 1))
+      const mark = page.getAnnotations().find((a) => a.getType() === 'Redact' && boxesOf(a).some((b) => b.every((v, i) => Math.abs(v - box[i]!) < 1)))
       if (!mark) throw new PdfError('bad-arguments', 'That mark is no longer there.')
       // What belongs to the mark goes with it: a reply to it, and its pop-up, would otherwise be
       // left answering a mark that is no longer there, and keep it in the file (§102).
