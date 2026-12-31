@@ -77,6 +77,22 @@ export function visualRuns(text: string, base: Direction = detectDirection(text)
   return runs
 }
 
+/** One Arabic-script character, or a stretch without any. */
+const LTR_PARTS = /\p{Script_Extensions=Arabic}|\P{Script_Extensions=Arabic}+/gu
+const RTL_LETTER = /[\p{Script=Arabic}\p{Script=Hebrew}]/u
+
+/**
+ * The stretches of one run as pdf-lib must be given them, left to right. fontkit goes by the first
+ * script it meets, not by the run: text starting with an Arabic digit is taken for right to left
+ * and turned round ("١٢" was drawn "٢١"), and marks between two numbers in Arabic text (" - (")
+ * are not turned at all. So in a left-to-right run each Arabic character is set by itself, and a
+ * right-to-left run without a letter is set mark by mark from its end (docs/decisions.md §160).
+ */
+export function shapedParts(text: string, rtl: boolean): string[] {
+  if (!rtl) return text.match(LTR_PARTS) ?? []
+  return RTL_LETTER.test(text.replace(/\p{Nd}|\p{P}|\p{S}/gu, '')) ? [text] : [...text].reverse()
+}
+
 /** Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩) for a string of Western digits. */
 export function toArabicIndic(s: string): string {
   return s.replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)))

@@ -143,7 +143,8 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
     let markup: Extract<OpInput, { op: 'markup' }>['markup'] | null = null
     if (editTool === 'highlight') {
       const kind = markStyle.textMark
-      markup = { kind, from: a, to: b, colour: kind === 'highlight' ? markStyle.highlight : colour }
+      // The same colour over marked text takes the mark off again (docs/decisions.md §161).
+      markup = { kind, from: a, to: b, colour: kind === 'highlight' ? markStyle.highlight : colour, mode: 'toggle' }
     } else if (editTool === 'pen') {
       markup = { kind: 'ink', strokes: [pts], colour, width }
     } else if (editTool === 'shape') {
@@ -375,17 +376,7 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
                   <MessageSquareText size={15} />
                 </MiniButton>
               )}
-              {(selected.kind === 'highlight' ? HIGHLIGHT_COLOURS : MARK_COLOURS).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  title={t('changeColour')}
-                  aria-label={`${t('changeColour')} ${c}`}
-                  onClick={() => recolour(selected, c)}
-                  className={clsx('mx-0.5 h-5 w-5 rounded-full border', selected.colour.toLowerCase() === c ? 'border-ink ring-2 ring-accent' : 'border-black/10')}
-                  style={{ background: c }}
-                />
-              ))}
+              <ColourDots colours={selected.kind === 'highlight' ? HIGHLIGHT_COLOURS : MARK_COLOURS} value={selected.colour} label={t('changeColour')} onPick={(c) => recolour(selected, c)} />
               <span className="mx-0.5 h-5 w-px bg-line" />
               <MiniButton label={`${t('delete')} (Del)`} onClick={() => remove(selected)}>
                 <Trash2 size={15} />
@@ -398,8 +389,25 @@ export function MarkupLayer({ view, page, scale, visible }: { view: DocView; pag
   )
 }
 
-const MARK_COLOURS = ['#e11d48', '#ea580c', '#16a34a', '#1473e6', '#111827']
-const HIGHLIGHT_COLOURS = ['#facc15', '#86efac', '#7dd3fc', '#f9a8d4', '#fdba74']
+export const MARK_COLOURS = ['#e11d48', '#ea580c', '#16a34a', '#1473e6', '#111827']
+export const HIGHLIGHT_COLOURS = ['#facc15', '#86efac', '#7dd3fc', '#f9a8d4', '#fdba74']
+
+/** The colours of a mark, as dots on a small toolbar. */
+export function ColourDots({ colours, value, label, onPick }: { colours: string[]; value?: string; label: string; onPick: (colour: string) => void }) {
+  return colours.map((c) => (
+    <button
+      key={c}
+      type="button"
+      title={label}
+      aria-label={`${label} ${c}`}
+      aria-pressed={value?.toLowerCase() === c}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onPick(c)}
+      className={clsx('mx-0.5 h-5 w-5 shrink-0 rounded-full border', value?.toLowerCase() === c ? 'border-ink ring-2 ring-accent' : 'border-black/10')}
+      style={{ background: c }}
+    />
+  ))
+}
 
 /**
  * Writing a comment, as Acrobat's comment card: a small box by the note with Cancel and

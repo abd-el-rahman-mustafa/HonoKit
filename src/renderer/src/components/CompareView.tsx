@@ -1,7 +1,9 @@
 import clsx from 'clsx'
 import { ArrowLeft, ArrowLeftRight, ChevronDown, ChevronUp, FileText, FolderOpen, GitCompareArrows, TextCursorInput } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { comparisonVerdict } from '@shared/comparison'
 import type { CompareOptions, CompareResult, CompareSide, CompareSource } from '@shared/ipc'
+import { formatPageList } from '@shared/pagelist'
 import { openTool, runBusy, useStore, useT } from '../store'
 import { Button, Check, Segmented, Select, usePixelRatio } from './ui'
 
@@ -186,6 +188,8 @@ function Results({ result }: { result: CompareResult }) {
   const t = useT()
   const [current, setCurrent] = useState(0)
   const count = result.changes.length
+  const verdict = comparisonVerdict(result)
+  const pictures = (['a', 'b'] as const).filter((side) => result[side].pictures?.length)
   const added = result.changes.reduce((n, c) => n + (c.kind === 'insert' ? c.b[1] - c.b[0] : 0), 0)
   const removed = result.changes.reduce((n, c) => n + (c.kind === 'delete' ? c.a[1] - c.a[0] : 0), 0)
   const changed = result.changes.filter((c) => c.kind === 'replace').length
@@ -210,7 +214,16 @@ function Results({ result }: { result: CompareResult }) {
     <div className="flex min-h-0 flex-1" data-compare-results="">
       <aside className="flex w-72 shrink-0 flex-col border-e border-line bg-surface">
         <div className="flex flex-col gap-2 border-b border-line p-4">
-          <span className="text-[15px] font-semibold">{count === 0 ? t('compare.same') : t('compare.count', { count })}</span>
+          <span className="text-[15px] font-semibold">{verdict === 'changes' ? t('compare.count', { count }) : t(verdict === 'same' ? 'compare.same' : verdict === 'text' ? 'compare.sameText' : 'compare.notCompared')}</span>
+          {pictures.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] leading-snug" data-compare-pictures="">
+              <span>{t('compare.pictures')}</span>
+              {pictures.map((side) => (
+                <span key={side}>{t(side === 'a' ? 'compare.picturesOld' : 'compare.picturesNew', { pages: formatPageList(result[side].pictures!) })}</span>
+              ))}
+              <span className="text-muted">{t('compare.picturesHint')}</span>
+            </div>
+          )}
           {count > 0 && (
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               <span className="rounded-full px-2 py-0.5" style={{ background: COLOUR.insert }}>

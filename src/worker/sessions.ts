@@ -5,7 +5,8 @@ import { openBytes, pagesAsPng } from '@engine/img/picture'
 import { basename, dirname, extname, join } from 'node:path'
 import { freeName } from './freename'
 import { saveRefusal, writeStaged } from './staging'
-import { diffWords, pdfWords, textWords } from '@engine/compare'
+import { diffWords, pdfWords, picturePages, textWords } from '@engine/compare'
+import { readInfo } from '@engine/docinfo'
 import { exportOffice, type OfficeFormat } from '@engine/office'
 import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@engine/docfonts'
 import { detectFormFields, formFields, xfaKind, type FormField, type NewField } from '@engine/forms'
@@ -22,8 +23,9 @@ import type { OpInput } from '@shared/ops'
 import { BRAND } from '@shared/brand'
 import { PdfError } from '@engine/errors'
 import { imagesToPdf, pdfToImages } from '@engine/images'
-import { checkSaved, free, LOW_RES_PRINT_DPI, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL, type PdfDoc } from '@engine/mupdf'
-import { keepPages, mergePdfs, splitByRanges, blankPdf } from '@engine/pages'
+import { checkSaved, free, isSigned, LOW_RES_PRINT_DPI, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL, type PdfDoc } from '@engine/mupdf'
+import { mergePdfs, partOf, splitByRanges, blankPdf } from '@engine/pages'
+import { settlePageTree } from '@engine/pagetree'
 import { pageGeometry, renderPage, whiteMargins, type RenderedPage } from '@engine/render'
 import { extractLines, searchLines, selectText, type Selection, type SelectUnit, type TextLine } from '@engine/text'
 import { applyOperation, assertCanCopy, type OpContext } from '@ops/index'
@@ -58,6 +60,32 @@ interface Version {
 
 let stamps = 0
 
+/** An open document without its MuPDF side: what a new engine needs to go on with it. */
+interface Kept {
+  id: string
+  name: string
+  path: string | null
+  savedStamp: number
+  revision: number
+  trouble: number
+  now: Version
+  undo: Version[]
+  redo: Version[]
+}
+
+/** Every open document, handed from an engine that broke to the one that takes over. */
+export interface Rescue {
+  stamps: number
+  docs: Kept[]
+  /** Names of the documents that broke the engine twice: they are not opened again. */
+  closed: string[]
+}
+
+/** How often a document may break the engine before it is left closed. */
+const MAX_TROUBLE = 2
+/** Undo steps handed over, all documents together: they are copied twice on the way. */
+const RESCUE_HISTORY = 200 * 1024 * 1024
+
 interface Session {
   id: string
   name: string
@@ -78,6 +106,8 @@ interface Session {
    * address, so an address never stands for two different pictures.
    */
   revision: number
+  /** How often work on this document broke the engine. */
+  trouble: number
 }
 
 export class Sessions {
@@ -134,7 +164,23 @@ export class Sessions {
   }
 
   private create(name: string, path: string | null, bytes: Uint8Array, password?: string): Session {
-    const doc = openPdf(bytes, password)
+    let doc = openPdf(bytes, password)
+    // A file that says it has fewer pages than it holds opens with all of them (§159); one that is
+    // signed, or whose pages cannot be counted, stays as it is.
+    let settled = false
+    try {
+      settled = !isSigned(doc) && settlePageTree(doc)
+    } catch {
+      /* changing its pages says so */
+    }
+    if (settled) {
+      try {
+        bytes = saveBytes(doc)
+      } finally {
+        free(doc)
+      }
+      doc = openPdf(bytes, password)
+    }
     const session: Session = {
       id: randomUUID(),
       name,
@@ -147,7 +193,8 @@ export class Sessions {
       savedStamp: 0,
       undo: [],
       redo: [],
-      revision: 0
+      revision: 0,
+      trouble: 0
     }
     session.savedStamp = session.stamp
     this.sessions.set(session.id, session)
@@ -163,6 +210,44 @@ export class Sessions {
 
   closeAll(): void {
     for (const id of [...this.sessions.keys()]) this.close(id)
+  }
+
+  /** The open documents as plain data, for a new engine; `culprit` is the one whose work broke this one. */
+  rescue(culprit?: string): Rescue {
+    const out: Rescue = { stamps, docs: [], closed: [] }
+    let room = RESCUE_HISTORY
+    // The steps nearest to now are the last of each list.
+    const nearest = (versions: Version[]): Version[] => {
+      let from = versions.length
+      while (from > 0 && versions[from - 1]!.bytes.length <= room) room -= versions[--from]!.bytes.length
+      return versions.slice(from)
+    }
+    for (const s of this.sessions.values()) {
+      const trouble = s.trouble + (s.id === culprit ? 1 : 0)
+      if (trouble >= MAX_TROUBLE) out.closed.push(s.name)
+      else out.docs.push({ id: s.id, name: s.name, path: s.path, savedStamp: s.savedStamp, revision: s.revision, trouble, now: current(s), undo: nearest(s.undo), redo: nearest(s.redo) })
+    }
+    return out
+  }
+
+  /** Opens again what another engine had open, each under its own id and with its history. */
+  restore(from: Rescue): { docs: DocInfo[]; closed: string[] } {
+    stamps = Math.max(stamps, from.stamps)
+    const docs: DocInfo[] = []
+    const closed = [...from.closed]
+    for (const { now, ...kept } of from.docs) {
+      try {
+        const doc = openPdf(now.bytes, now.password)
+        // A new revision: pictures asked of the old engine and never drawn are asked for again.
+        const s: Session = { ...kept, ...now, revision: kept.revision + 1, doc, hasOpenPassword: needsOpenPassword(doc) }
+        this.sessions.set(s.id, s)
+        docs.push(this.info(s))
+      } catch {
+        this.sessions.delete(kept.id)
+        closed.push(kept.name)
+      }
+    }
+    return { docs, closed }
   }
 
   // --- reading ---------------------------------------------------------------
@@ -187,12 +272,7 @@ export class Sessions {
       rights: { encrypted: r.encrypted, full: r.full, edit: r.edit, assemble: r.assemble, copy: r.copy, print: r.print },
       hasOpenPassword: s.hasOpenPassword,
       bytes: s.bytes.length,
-      meta: {
-        title: s.doc.getMetaData('info:Title') ?? '',
-        author: s.doc.getMetaData('info:Author') ?? '',
-        subject: s.doc.getMetaData('info:Subject') ?? '',
-        keywords: s.doc.getMetaData('info:Keywords') ?? ''
-      },
+      meta: readInfo(s.doc),
       ...((x) => (x ? { xfa: x } : {}))(xfaKind(s.doc))
     }
   }
@@ -452,7 +532,7 @@ export class Sessions {
   /** The pages as a new document; it keeps the original's protection, as Split's parts do, and opens with the same password. */
   extract(id: string, pages: number[]): DocInfo {
     const s = this.get(id)
-    const bytes = keepPages(s.bytes, pages, s.password)
+    const bytes = partOf(s.bytes, pages, s.password)
     return this.openBytes(`${stem(s.name)} (${pages.length === 1 ? `p${pages[0]! + 1}` : `${pages.length}p`}).pdf`, bytes, s.password)
   }
 
@@ -567,7 +647,7 @@ export class Sessions {
         const g = pageGeometry(doc, i)
         return { width: g.width, height: g.height }
       })
-      return { doc, side: { kind: 'pdf', name, pages, words: pdfWords(doc) } }
+      return { doc, side: { kind: 'pdf', name, pages, pictures: picturePages(doc), words: pdfWords(doc) } }
     }
     const left = await open(a)
     let right: Awaited<ReturnType<typeof open>>

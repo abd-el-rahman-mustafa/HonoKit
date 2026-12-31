@@ -1,4 +1,5 @@
 import { free, mupdf, type PdfDoc } from './mupdf'
+import { ownFormResources } from './formresources'
 import { clearReplacementText } from './replacementtext'
 
 /** A rectangle in the page's displayed coordinates (points from the top-left, rotation applied). */
@@ -39,6 +40,7 @@ const HELD = 'HonoHeld'
  */
 export function safeRedact(doc: PdfDoc, pageIndex: number, boxes: RedactBox[], what: RedactWhat = {}): void {
   if (boxes.length === 0) return
+  ownFormResources(doc, pageIndex)
   const pageObj = doc.findPage(pageIndex)
   const own = pageObj.get('Annots')
   const hadAnnots = !own.isNull()

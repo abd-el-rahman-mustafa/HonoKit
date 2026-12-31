@@ -271,7 +271,8 @@ export const MarkupOp = z.object({
   /** The name written on it (Settings → identity). */
   author: z.string().max(120).optional(),
   markup: z.discriminatedUnion('kind', [
-    z.object({ kind: z.enum(['highlight', 'underline', 'strikeout']), from: point, to: point, colour, opacity }),
+    /** `mode`: what happens to marks already on that text (engine/markup.ts, MarkMode). */
+    z.object({ kind: z.enum(['highlight', 'underline', 'strikeout']), from: point, to: point, colour, opacity, mode: z.enum(['add', 'toggle', 'remove']).optional() }),
     z.object({ kind: z.literal('ink'), strokes: z.array(z.array(point).min(1).max(20000)).min(1).max(500), colour, width: strokeWidth, opacity }),
     z.object({ kind: z.enum(['rect', 'ellipse']), rect: box, colour, width: strokeWidth, fill: colour.nullable().optional(), opacity }),
     z.object({ kind: z.enum(['line', 'arrow']), from: point, to: point, colour, width: strokeWidth, opacity }),
@@ -356,10 +357,10 @@ export const FormatTextOp = z.object({
   scale: z.number().min(0.25).max(4).optional(),
   colour: colour.optional()
 })
-/** Form filling: values for fields named by page and widget index (docs/decisions.md §47). */
+/** Form filling: values for fields named by page and widget index (docs/decisions.md §47); a choice of a drop-down or list by its position. */
 export const FillFormOp = z.object({
   op: z.literal('fillForm'),
-  values: z.array(z.object({ page, index: z.number().int().min(0), value: z.union([z.string().max(100_000), z.boolean()]) })).min(1).max(5000)
+  values: z.array(z.object({ page, index: z.number().int().min(0), value: z.union([z.string().max(100_000), z.boolean(), z.number().int().min(0)]) })).min(1).max(5000)
 })
 export const RedactUnmarkOp = z.object({ op: z.literal('redactUnmark'), page, box })
 

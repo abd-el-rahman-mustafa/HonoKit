@@ -1,6 +1,7 @@
 import { detectDirection } from './bidi'
 import { fromDingbats, isDingbatsFont } from './dingbats'
 import { free, mupdf, rgbOf, type PdfDoc } from './mupdf'
+import { numberOrders } from './numbers'
 import { repairLigatureOrder, UNMAPPED } from './text'
 import { bracketsAsRead, clustersOf, joinPieces, readingOrder, splitAtGaps } from './readorder'
 import { pageResources } from './resources'
@@ -742,7 +743,8 @@ export interface LineOptions {
    * Letters in reading order from their places on the page (readorder.ts): pieces of one line
    * joined, mixed Arabic and Latin text in logical order, letter-spaced words without the spaces
    * MuPDF put between their letters, symbol bullets as bullets. For conversion to Office; the
-   * editor keeps MuPDF's own order, which its glyph positions follow.
+   * editor keeps MuPDF's own order, but for Arabic-Indic numbers, read as Find reads them
+   * (numbers.ts): MuPDF gives "٦٢٠٢" for the page's "٢٠٢٦" (§160).
    */
   reading?: boolean
   /** Each letter under a link to a web or mail address takes that address (StyleRun.link). */
@@ -798,14 +800,16 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
   const page = doc.loadPage(pageIndex)
   const stext = page.toStructuredText('preserve-whitespace')
   const out: StyledLine[] = []
-  const pieces: Array<{ glyphs: Glyph[]; horizontal: boolean }> = []
+  const pieces: Array<{ glyphs: Glyph[]; horizontal: boolean; along: [number, number] }> = []
   let glyphs: Glyph[] = []
   let horizontal = true
+  let along: [number, number] = [1, 0]
   try {
     stext.walk({
       beginLine(_bbox: mupdf.Rect, _wmode: number, dir: mupdf.Point) {
         glyphs = []
         horizontal = Math.abs(dir[1]) < 0.01
+        along = [dir[0], dir[1]]
       },
       onChar(c: string, origin: mupdf.Point, font: mupdf.Font, size: number, quad: mupdf.Quad, colour: mupdf.Color) {
         const xs = [quad[0], quad[2], quad[4], quad[6]]
@@ -830,7 +834,7 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
         })
       },
       endLine() {
-        pieces.push({ glyphs: glyphs.filter((g) => !invisible(g)), horizontal })
+        pieces.push({ glyphs: glyphs.filter((g) => !invisible(g)), horizontal, along })
       }
     })
     const type3 = !!options.reading && usesType3(doc, pageIndex)
@@ -866,7 +870,8 @@ export function styledLines(doc: PdfDoc, pageIndex: number, options: LineOptions
     }
   } else {
     for (const p of pieces) {
-      const built = withGlyphs(lineOf(p.glyphs, p.horizontal), p.glyphs)
+      const read = numberOrders(p.glyphs, p.along).glyphs
+      const built = withGlyphs(lineOf(read, p.horizontal), read)
       if (built) out.push(built)
     }
   }

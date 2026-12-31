@@ -1,5 +1,6 @@
 import { systemFontFamilies } from '@engine/systemFonts'
 import { PdfError } from '@engine/errors'
+import { engineBroken } from '@engine/health'
 import { setFontDirectory } from '@engine/fonts'
 import { Sessions } from './sessions'
 import { apiError } from './apiError'
@@ -14,6 +15,7 @@ import { imageAnimate, imageDecode, imageDescribe, imageDetect, imageFrames, ima
  * Messages in:  { id, method, args }
  * Messages out: { id, ok: true, value } | { id, ok: false, error: { code, message } }
  *               { progress: { task, fraction, message? } | null }
+ *               { rescue }: the engine no longer works; the open documents, for the next worker
  */
 
 interface Call {
@@ -49,6 +51,7 @@ async function stoppable<T>(key: string, work: (signal: AbortSignal) => Promise<
 }
 
 const methods: Record<string, (...args: never[]) => unknown> = {
+  restore: (from: never) => sessions.restore(from),
   open: (path: string, password?: string) => sessions.openFile(path, password),
   fileThumbnail: (path: string, width: number) => sessions.fileThumbnail(path, width),
   close: (id: string) => {
@@ -131,8 +134,23 @@ const collectSoon = (): void => {
   }, 200)
 }
 
+/**
+ * One file can leave MuPDF broken for every other (engine/health.ts). Then this worker hands its
+ * open documents, unsaved changes and undo steps to a new one and does nothing more. Looked at
+ * after every request, about a millisecond: a file can break MuPDF while it seems to read well, and
+ * the next one then hangs.
+ */
+let handedOver = false
+function checkEngine(doc?: string): void {
+  if (handedOver || !engineBroken()) return
+  handedOver = true
+  port.postMessage({ rescue: sessions.rescue(doc) })
+}
+
 port.on('message', async (event: { data: Call }) => {
+  if (handedOver) return
   const { id, method, args } = event.data
+  const doc = typeof args[0] === 'string' ? args[0] : undefined
   try {
     const fn = methods[method]
     if (!fn) throw new PdfError('bad-arguments', `Unknown method ${method}`)
@@ -144,6 +162,7 @@ port.on('message', async (event: { data: Call }) => {
     port.postMessage({ id, ok: false, error: sent })
   } finally {
     if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
+    checkEngine(doc)
     collectSoon()
   }
 })

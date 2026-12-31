@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { BrowserWindow, session } from 'electron'
+import { docxToHtml, textToHtml, xlsxToHtml } from './createhtml'
 
 /**
  * Create a PDF from other files (docs/decisions.md §51), as Acrobat's Create PDF:
@@ -82,63 +83,6 @@ async function viaLibreOffice(input: string, folder: string): Promise<string | n
   const r = await run(soffice, ['--headless', '--norestore', `-env:UserInstallation=${profile}`, '--convert-to', 'pdf', '--outdir', folder, input], {}, 180_000)
   const out = join(folder, `${basename(input, extname(input))}.pdf`)
   return r.ok && existsSync(out) ? out : null
-}
-
-const escape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-/** A page around converted content: readable type, Arabic-capable fonts, each block's direction from its own text. */
-function page(body: string, title: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title><style>
-    body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; font-size: 11pt; line-height: 1.45; color: #111; margin: 0; }
-    h1 { font-size: 20pt } h2 { font-size: 16pt } h3 { font-size: 13pt }
-    table { border-collapse: collapse; margin: 8pt 0; max-width: 100% }
-    td, th { border: 0.5pt solid #999; padding: 3pt 6pt; vertical-align: top; font-size: 10pt }
-    img { max-width: 100% }
-    pre { white-space: pre-wrap; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; margin: 0 }
-    .sheet { page-break-before: always } .sheet:first-of-type { page-break-before: auto }
-    .sheet h2 { font-size: 13pt; margin: 0 0 6pt }
-  </style></head><body dir="auto">${body}</body></html>`
-}
-
-/** Paragraphs, headings, list items and cells take their direction from their first letter. */
-const autoDirection = (html: string): string => html.replace(/<(p|h[1-6]|li|td|th)(\s|>)/g, '<$1 dir="auto"$2')
-
-async function docxToHtml(path: string): Promise<string> {
-  const mammoth = await import('mammoth')
-  const r = await mammoth.convertToHtml({ path })
-  return page(autoDirection(r.value), basename(path))
-}
-
-async function xlsxToHtml(path: string): Promise<string> {
-  const ExcelJS = (await import('exceljs')).default
-  const book = new ExcelJS.Workbook()
-  await book.xlsx.readFile(path)
-  const parts: string[] = []
-  book.eachSheet((sheet) => {
-    const rows: string[] = []
-    sheet.eachRow({ includeEmpty: false }, (row) => {
-      const cells: string[] = []
-      for (let c = 1; c <= sheet.actualColumnCount; c++) {
-        const cell = row.getCell(c)
-        const text = cell.text ?? ''
-        const numeric = typeof cell.value === 'number'
-        cells.push(`<td${numeric ? ' style="text-align:end"' : ''}>${escape(text)}</td>`)
-      }
-      rows.push(`<tr>${cells.join('')}</tr>`)
-    })
-    if (rows.length) parts.push(`<section class="sheet"${sheet.views?.[0]?.rightToLeft ? ' dir="rtl"' : ''}><h2 dir="auto">${escape(sheet.name)}</h2><table>${rows.join('')}</table></section>`)
-  })
-  return page(autoDirection(parts.join('')), basename(path))
-}
-
-async function textToHtml(path: string): Promise<string> {
-  const text = await readFile(path, 'utf8')
-  if (extname(path).toLowerCase() === '.csv') {
-    const rows = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => `<tr>${l.split(',').map((c) => `<td>${escape(c.replace(/^"|"$/g, ''))}</td>`).join('')}</tr>`)
-    return page(autoDirection(`<table>${rows.join('')}</table>`), basename(path))
-  }
-  const paragraphs = text.split(/\r?\n\s*\r?\n/).map((p) => `<pre dir="auto">${escape(p)}</pre><br>`)
-  return page(paragraphs.join(''), basename(path))
 }
 
 /** Prints HTML (a file, or markup) to PDF in a hidden window that cannot reach the network. */

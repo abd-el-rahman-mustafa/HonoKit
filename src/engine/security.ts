@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { PdfError } from './errors'
-import { free, isSigned, openPdf, saveBytes, SAVE_FINAL, type PdfDoc } from './mupdf'
+import { encryptPdf } from './encrypt'
+import { checkSaved, free, isSigned, openPdf, saveBytes, SAVE_FINAL, type PdfDoc } from './mupdf'
 import { passwordBytes, preparedPassword } from './password'
 
 /** PDF permission bits (ISO 32000-1 table 22). Bits 7-8 and 13-32 are reserved and must be set. */
@@ -42,7 +43,7 @@ function assertUsablePassword(password: string, which: string): void {
 }
 
 /**
- * Encrypts with AES-256.
+ * Encrypts with AES-256, with keys of our own making (encrypt.ts says why).
  *
  * Without an owner password a random one is generated. Using the user password
  * for both would make the permission switches meaningless: whoever can open the
@@ -56,6 +57,9 @@ function assertUsablePassword(password: string, which: string): void {
 function refuseSigned(doc: PdfDoc): void {
   if (isSigned(doc)) throw new PdfError('signed', 'This file is digitally signed; changing its password would break the signatures.')
 }
+
+/** Written whole, without encryption or object streams: what `encryptPdf` reads. */
+const SAVE_PLAIN = 'garbage=deduplicate,compress,encrypt=none'
 
 /** A permissions password nobody chose. Work that goes on with the protected file must keep it: the open password alone does not lift the restrictions. */
 export function madeUpPassword(): string {
@@ -77,8 +81,10 @@ export function protectPdf(bytes: Uint8Array, o: ProtectOptions, password?: stri
   const doc = openPdf(bytes, password)
   try {
     refuseSigned(doc)
-    const options = [SAVE_FINAL, 'encrypt=aes-256', `user-password=${user}`, `owner-password=${owner}`, `permissions=${permissionsValue(o)}`].join(',')
-    return saveBytes(doc, options)
+    const pages = doc.countPages()
+    const out = encryptPdf(saveBytes(doc, SAVE_PLAIN), user, owner, permissionsValue(o))
+    checkSaved(out, user || owner, pages)
+    return out
   } finally {
     free(doc)
   }

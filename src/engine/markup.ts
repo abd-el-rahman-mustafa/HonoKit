@@ -3,7 +3,8 @@ import { smoothStroke } from '@shared/smooth'
 import { PdfError } from './errors'
 import { adoptFreeText, moveDrawn, recalled, reviseDrawn, touch } from './drawnMarkup'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
-import { extractLines, selectRange, selectText, type TextLine } from './text'
+import { covered, joined, sameLine, without } from './markquads'
+import { extractLines, isLevel, selectRange, selectText, type TextLine } from './text'
 import { pageUnit } from './upright'
 
 /**
@@ -25,9 +26,25 @@ type Rgb = [number, number, number]
 
 export type MarkupKind = 'highlight' | 'underline' | 'strikeout' | 'ink' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'note' | 'stamp' | 'textbox' | 'callout'
 
+/**
+ * What marking text does with marks of its kind already there (docs/decisions.md §161): `add` puts the
+ * new colour in their place, `toggle` takes the mark off where all of the text has it in this colour
+ * already (as Word's highlighter), and `remove` takes every highlight, underline and strike-through off.
+ */
+export type MarkMode = 'add' | 'toggle' | 'remove'
+
+/** The text between two points, as a selection would take it. */
+export interface TextMarkup {
+  kind: 'highlight' | 'underline' | 'strikeout'
+  from: Point
+  to: Point
+  colour: Rgb
+  opacity?: number
+  mode?: MarkMode
+}
+
 export type Markup =
-  /** The text between two points, as a selection would take it. */
-  | { kind: 'highlight' | 'underline' | 'strikeout'; from: Point; to: Point; colour: Rgb; opacity?: number }
+  | TextMarkup
   | { kind: 'ink'; strokes: Point[][]; colour: Rgb; width: number; opacity?: number }
   | { kind: 'rect' | 'ellipse'; rect: Box; colour: Rgb; width: number; fill?: Rgb | null; opacity?: number }
   | { kind: 'line' | 'arrow'; from: Point; to: Point; colour: Rgb; width: number; opacity?: number }
@@ -40,8 +57,10 @@ export interface MarkupInfo {
   kind: MarkupKind | 'other'
   box: Box
   colour: string
-  /** Markup that can be moved by dragging (text markup follows its text instead). */
+  /** Markup that can be moved by dragging (text markup follows its text instead; a locked one stays). */
   movable: boolean
+  /** Text markup: the lines it covers (`box` is around them all). */
+  lines?: Box[]
   /** The comment written on it (a sticky note's text). */
   text: string
   author: string
@@ -73,6 +92,10 @@ const TYPES: Record<string, MarkupKind> = {
  * media, 3D, printer marks and watermarks (ISO 32000-2 §12.5.6), which Acrobat keeps out of Comments.
  */
 const SKIP = new Set(['Widget', 'Link', 'Popup', 'Screen', 'Movie', 'RichMedia', '3D', 'PrinterMark', 'TrapNet', 'Watermark'])
+
+const TEXT_MARKS = new Set<string>(['highlight', 'underline', 'strikeout'])
+
+const boxOf = (q: mupdf.Quad): Box => [Math.min(q[0], q[2], q[4], q[6]), Math.min(q[1], q[3], q[5], q[7]), Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7])]
 
 function hex(c: number[]): string {
   if (c.length === 1) c = [c[0]!, c[0]!, c[0]!]
@@ -157,7 +180,8 @@ export function pageMarkups(doc: PdfDoc, pageIndex: number): MarkupInfo[] {
         kind,
         box: [b[0], b[1], b[2], b[3]],
         colour,
-        movable: kind !== 'highlight' && kind !== 'underline' && kind !== 'strikeout' && kind !== 'other',
+        movable: kind !== 'highlight' && kind !== 'underline' && kind !== 'strikeout' && kind !== 'other' && !safe(() => isLocked(annot.getObject()), false),
+        ...(TEXT_MARKS.has(kind) ? { lines: safe(() => annot.getQuadPoints().map(boxOf), []) } : {}),
         text: safe(() => commentText(annot), ''),
         author: safe(() => annot.getAuthor(), ''),
         // No /M: unknown (MuPDF answers 1970 for it, which showed as "20,000 days ago").
@@ -188,21 +212,25 @@ function withPage<T>(bytes: Uint8Array, pageIndex: number, password: string | un
 }
 
 /**
- * The same for text with an Arabic-Indic number in it: MuPDF counts such digits from right to left
+ * Exactly the letters the selection shows (§161). MuPDF's own answer began one letter late when the
+ * drag began past the middle of a letter, and it counts Arabic-Indic digits from right to left
  * (numbers.ts), so from a word to the end of the number beside it left most of its digits out. Null
- * when none of the lines has one.
+ * for text at an angle, or with an end of the drag away from any text: MuPDF decides those.
  */
-function numberQuads(lines: TextLine[], from: Point, to: Point): mupdf.Quad[] | null {
+function selectedQuads(lines: TextLine[], from: Point, to: Point): mupdf.Quad[] | null {
   const range = selectRange(lines, from, to)
-  if (!range || !lines.slice(range.la, range.lb + 1).some((l) => /[٠-٩۰-۹]/.test(l.text))) return null
+  if (!range) return null
+  const chosen = lines.slice(range.la, range.lb + 1).filter((l) => l.glyphs.length)
+  const on = ([x, y]: Point): boolean => chosen.some(({ box: b }) => x >= b[0] - 12 && x <= b[2] + 12 && y >= b[1] - 1 && y <= b[3] + 1)
+  if (!chosen.every(isLevel) || !on(from) || !on(to)) return null
   const boxes = selectText(lines, from, to)?.boxes ?? []
   return boxes.length ? boxes.map(([x0, y0, x1, y1]) => [x0, y0, x1, y0, x0, y1, x1, y1]) : null
 }
 
 /** The quads of the text between two points, one per line, as a selection takes it. */
 function textQuads(doc: PdfDoc, pageIndex: number, page: mupdf.PDFPage, from: Point, to: Point): mupdf.Quad[] {
-  const numbered = numberQuads(extractLines(doc, pageIndex), from, to)
-  if (numbered) return numbered
+  const selected = selectedQuads(extractLines(doc, pageIndex), from, to)
+  if (selected) return selected
   const stext = page.toStructuredText('preserve-whitespace')
   try {
     const quads = stext.highlight(from, to, 5000)
@@ -257,6 +285,112 @@ function stamp(annot: mupdf.PDFAnnotation, opacity: number | undefined, author: 
   annot.update()
 }
 
+/**
+ * MuPDF draws a highlight with round ends that reach beyond its text, so two side by side showed a dark
+ * edge where they met. Drawn here with straight ends, in MuPDF's own appearance (its colour, opacity
+ * and blending stay). Called after `update()`, which writes that appearance.
+ */
+function straightEnds(annot: mupdf.PDFAnnotation): void {
+  if (annot.getType() !== 'Highlight') return
+  const object = annot.getObject()
+  const appearance = object.get('AP').get('N')
+  const points = object.get('QuadPoints')
+  if (!appearance.isStream() || !points.isArray()) return
+  const buffer = appearance.readStream()
+  const drawn = buffer.asString()
+  free(buffer)
+  // What MuPDF writes: "/H gs", the colour, then a shape of curves for each line and one "f".
+  const setup = /^([^]*?\s(?:g|rg|k)\s)[-\d.]+ [-\d.]+ m\s/.exec(drawn)?.[1]
+  if (!setup) return
+  let shapes = ''
+  for (let i = 0; i + 7 < points.length; i += 8) {
+    const n = Array.from({ length: 8 }, (_, k) => points.get(i + k).asNumber().toFixed(3))
+    shapes += `${n[4]} ${n[5]} m ${n[0]} ${n[1]} l ${n[2]} ${n[3]} l ${n[6]} ${n[7]} l h f\n`
+  }
+  appearance.writeStream(setup + shapes)
+}
+
+/** Whether anyone wrote on it or answered it: such a mark is not dropped because its text is marked again. */
+function hasComment(doc: PdfDoc, annot: mupdf.PDFAnnotation): boolean {
+  if (commentText(annot)) return true
+  const n = numOf(annot.getObject())
+  if (n < 0) return false
+  for (let p = 0; p < doc.countPages(); p++) {
+    const annots = doc.findPage(p).get('Annots')
+    if (annots.isArray()) for (let i = 0; i < annots.length; i++) if (annots.get(i).isDictionary() && numOf(annots.get(i).get('IRT')) === n) return true
+  }
+  return false
+}
+
+/** Marks text, or takes its marks off, so that marks of one kind never lie on top of each other. */
+function markText(doc: PdfDoc, pageIndex: number, page: mupdf.PDFPage, quads: mupdf.Quad[], markup: TextMarkup, author?: string): boolean {
+  const { kind, colour } = markup
+  const wanted = hex(colour)
+  // The space between two words is no mark of its own once the words beside it have lost theirs.
+  const letters = extractLines(doc, pageIndex).flatMap((l) => l.glyphs.filter((g) => g.c.trim() && g.width >= 0.01).map((g): Point => [(g.box[0] + g.box[2]) / 2, (g.box[1] + g.box[3]) / 2]))
+  const holds = (piece: mupdf.Quad): boolean => {
+    const b = boxOf(piece)
+    return letters.some(([x, y]) => x > b[0] && x < b[2] && y > b[1] && y < b[3])
+  }
+  const near = (a: string): boolean => [1, 3, 5].every((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(wanted.slice(i, i + 2), 16)) <= 2)
+  const there = page
+    .getAnnotations()
+    .filter((a) => (markup.mode === 'remove' ? TEXT_MARKS.has(kindOf(a)) : kindOf(a) === kind))
+    .map((annot) => ({ annot, quads: annot.getQuadPoints(), same: near(hex(annot.getColor() as number[])), locked: isLocked(annot.getObject()) }))
+    .filter((m) => m.quads.some((q) => quads.some((n) => sameLine(q, n))))
+  const removing = markup.mode === 'remove' || (markup.mode === 'toggle' && covered(quads, there.filter((m) => m.same).flatMap((m) => m.quads), holds))
+  const change = (annot: mupdf.PDFAnnotation, next: mupdf.Quad[]): void => {
+    annot.setQuadPoints(next)
+    annot.setModificationDate(new Date())
+    annot.update()
+    straightEnds(annot)
+  }
+  const drop = (annot: mupdf.PDFAnnotation): void => deleteWithReplies(doc, page, annot)
+
+  if (removing) {
+    for (const m of there) {
+      if (markup.mode === 'toggle' && !m.same) continue
+      refuseLocked(m.annot)
+      const left = without(m.quads, quads, holds)
+      if (left.length) change(m.annot, left)
+      else drop(m.annot)
+    }
+    return there.length > 0
+  }
+
+  // One mark takes the new text in: one of this colour beside or under it, or one whose comment would go.
+  let host: mupdf.PDFAnnotation | null = null
+  let all = quads
+  const spare: mupdf.PDFAnnotation[] = []
+  for (const m of [...there].sort((a, b) => Number(b.same) - Number(a.same))) {
+    if (m.locked) continue
+    const left = m.same ? [] : without(m.quads, quads, holds)
+    if (left.length) {
+      change(m.annot, left)
+      continue
+    }
+    const written = hasComment(doc, m.annot)
+    if (written && host) continue
+    if (m.same) all = joined(all, m.quads)
+    if (written || (m.same && !host)) {
+      if (host) spare.push(host)
+      host = m.annot
+    } else spare.push(m.annot)
+  }
+  for (const annot of spare) drop(annot)
+  if (host) {
+    host.setColor(colour)
+    change(host, all)
+    return true
+  }
+  const annot = page.createAnnotation(kind === 'highlight' ? 'Highlight' : kind === 'underline' ? 'Underline' : 'StrikeOut')
+  annot.setColor(colour)
+  annot.setQuadPoints(all)
+  stamp(annot, markup.opacity, author)
+  straightEnds(annot)
+  return true
+}
+
 /** Adds one piece of markup. Returns false as `added` when a text markup found no text. */
 export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, password?: string, author?: string): { bytes: Uint8Array; added: boolean } {
   const r = withPage(bytes, pageIndex, password, (doc, page) => {
@@ -266,11 +400,7 @@ export function addMarkup(bytes: Uint8Array, pageIndex: number, markup: Markup, 
       case 'strikeout': {
         const quads = textQuads(doc, pageIndex, page, markup.from, markup.to)
         if (quads.length === 0) return false
-        const annot = page.createAnnotation(markup.kind === 'highlight' ? 'Highlight' : markup.kind === 'underline' ? 'Underline' : 'StrikeOut')
-        annot.setColor(markup.colour)
-        annot.setQuadPoints(quads)
-        stamp(annot, markup.opacity, author)
-        return true
+        return markText(doc, pageIndex, page, quads, markup, author)
       }
       case 'ink': {
         const strokes = markup.strokes.filter((s) => s.length > 0)
@@ -327,6 +457,37 @@ function find(page: mupdf.PDFPage, index: number, box: Box): mupdf.PDFAnnotation
     if (b.every((v, i) => Math.abs(v - box[i]!) < 1.5)) return annot
   }
   throw new PdfError('bad-arguments', 'That markup is no longer there.')
+}
+
+/** The annotation flag Locked (ISO 32000-2 §12.5.3, bit 8): not to be deleted, moved or changed. */
+const LOCKED = 128
+
+function isLocked(annot: mupdf.PDFObject): boolean {
+  const flags = annot.get('F')
+  return flags.isNumber() && (flags.asNumber() & LOCKED) !== 0
+}
+
+/**
+ * A comment its author locked stays as it is, as in Acrobat (docs/decisions.md §160). Only here,
+ * where a person changes a comment: redaction still takes a locked one that lies under a mark.
+ */
+function refuseLocked(annot: mupdf.PDFAnnotation): void {
+  if (isLocked(annot.getObject())) throw Object.assign(new PdfError('unsupported', 'This comment is locked, so it cannot be changed or deleted.'), { key: 'error.markupLocked' })
+}
+
+/** How many locked comments the document has (their pop-ups aside). */
+function lockedCount(doc: PdfDoc): number {
+  let n = 0
+  for (let p = 0; p < doc.countPages(); p++) {
+    const annots = doc.findPage(p).get('Annots')
+    if (!annots.isArray()) continue
+    for (let i = 0; i < annots.length; i++) {
+      const annot = annots.get(i)
+      const subtype = annot.isDictionary() ? annot.get('Subtype') : null
+      if (subtype && !(subtype.isName() && subtype.asName() === 'Popup') && isLocked(annot)) n++
+    }
+  }
+  return n
 }
 
 const numOf = (o: mupdf.PDFObject): number => (o.isIndirect() ? o.asIndirect() : -1)
@@ -433,13 +594,21 @@ export function removeThreads(doc: PdfDoc, targets: Iterable<number>): Set<numbe
 export function removeMarkup(bytes: Uint8Array, pageIndex: number, index: number, box: Box, password?: string): Uint8Array {
   return withPage(bytes, pageIndex, password, (doc, page) => {
     const annot = find(page, index, box)
-    const n = numOf(annot.getObject())
-    if (n < 0) {
-      page.deleteAnnotation(annot)
-      return
-    }
-    removeThreads(doc, [n])
+    refuseLocked(annot)
+    deleteWithReplies(doc, page, annot)
   }).bytes
+}
+
+/** Its replies go with it: with a locked one among them nothing is deleted (the caller then saves nothing). */
+function deleteWithReplies(doc: PdfDoc, page: mupdf.PDFPage, annot: mupdf.PDFAnnotation): void {
+  const n = numOf(annot.getObject())
+  if (n < 0) {
+    page.deleteAnnotation(annot)
+    return
+  }
+  const locked = lockedCount(doc)
+  removeThreads(doc, [n])
+  if (lockedCount(doc) < locked) throw Object.assign(new PdfError('unsupported', 'This comment has a locked reply, so it cannot be deleted.'), { key: 'error.replyLocked' })
 }
 
 /** Changes the colour of a piece of markup, or the text of its comment. */
@@ -449,6 +618,7 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
     const page = doc.loadPage(pageIndex) as mupdf.PDFPage
     try {
       const annot = find(page, index, box)
+      refuseLocked(annot)
       if (recalled(annot)) {
         // Our own drawing (stamp, text box, callout): MuPDF's setters would make it draw its own
         // at save, so the text, date and drawing are written directly.
@@ -466,6 +636,7 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
         annot.setModificationDate(new Date())
         if (change.colour) annot.setColor(change.colour)
         annot.update()
+        straightEnds(annot)
       }
       return saveBytes(doc)
     } finally {
@@ -480,6 +651,7 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
 export function moveMarkup(bytes: Uint8Array, pageIndex: number, index: number, box: Box, dx: number, dy: number, password?: string): Uint8Array {
   return withPage(bytes, pageIndex, password, (doc, page) => {
     const annot = find(page, index, box)
+    refuseLocked(annot)
     if (recalled(annot) || annot.getType() === 'Stamp' || annot.getType() === 'FreeText') {
       moveDrawn(doc, page, annot, dx, dy)
       touch(doc, annot)

@@ -1,7 +1,7 @@
 import { degrees, PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib'
 import { exifOrientation } from '@shared/exif'
 import type { Op, Position } from '@shared/ops'
-import { detectDirection, toArabicIndic, toLatinDigits, visualRuns, type Direction } from './bidi'
+import { detectDirection, shapedParts, toArabicIndic, toLatinDigits, visualRuns, type Direction } from './bidi'
 import { PdfError } from './errors'
 import { embedFace, type FontFace } from './fonts'
 import { free, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
@@ -159,9 +159,6 @@ interface Measured {
   dropped: number
 }
 
-/** One Arabic-script character, or a stretch without any. */
-const LTR_PARTS = /\p{Script_Extensions=Arabic}|\P{Script_Extensions=Arabic}+/gu
-
 export async function measureLine(fonts: FontSet, text: string, size: number, bold: boolean, direction: Direction = detectDirection(text)): Promise<Measured> {
   const runs: Measured['runs'] = []
   let dropped = 0
@@ -169,10 +166,7 @@ export async function measureLine(fonts: FontSet, text: string, size: number, bo
     const font = await fonts.get(run.arabic ? (bold ? 'arabic-bold' : 'arabic') : bold ? 'latin-bold' : 'latin')
     const { text: clean, dropped: d } = drawable(font, run.text)
     dropped += d
-    // fontkit takes text whose first script is Arabic, digits included, for right to left and turns
-    // it round: "١٢" was drawn "٢١". In a left-to-right run each such character is set by itself.
-    const parts = run.rtl ? [clean] : (clean.match(LTR_PARTS) ?? [])
-    for (const part of parts) if (part.length > 0) runs.push({ text: part, font, width: font.widthOfTextAtSize(part, size) })
+    for (const part of shapedParts(clean, run.rtl)) if (part.length > 0) runs.push({ text: part, font, width: font.widthOfTextAtSize(part, size) })
   }
   return { runs, width: runs.reduce((sum, r) => sum + r.width, 0), dropped }
 }

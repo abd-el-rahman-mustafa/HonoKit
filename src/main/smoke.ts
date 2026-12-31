@@ -1241,6 +1241,9 @@ export async function runSmoke(window: BrowserWindow, openFiles: (paths: string[
 
       // A web link on page 1 asks before it opens (§81): the dialog, then Cancel (nothing opens).
       {
+        // Coming back from another view shows the page that was being read.
+        steps.push(`back in the document: page ${await js<number>("(() => { const v = document.querySelector('[data-doc-id]'); if (!v) return 0; const at = [...document.querySelectorAll('[data-page]')].findIndex((p) => p.getBoundingClientRect().bottom > v.getBoundingClientRect().top + 40) + 1; v.scrollTop = 0; return at })()")}`)
+        await wait(600)
         const clicked = await js<boolean>(`(() => {
           const layer = document.querySelector('[data-page="0"] [data-select-layer]')
           if (!layer) return false

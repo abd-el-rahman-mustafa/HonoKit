@@ -50,6 +50,8 @@ export interface PrintOptions {
   scale: number
   /** Pages on each sheet. */
   perSheet: 1 | 2 | 4 | 6
+  /** Several pages on a sheet run from right to left, as the Arabic interface shows them. */
+  rtl: boolean
   orientation: 'auto' | 'portrait' | 'landscape'
   grayscale: boolean
   duplex: 'simplex' | 'longEdge' | 'shortEdge'
@@ -91,6 +93,12 @@ export interface DocInfo {
   meta: { title: string; author: string; subject: string; keywords: string }
   /** An XFA form: `dynamic` cannot be shown or filled here (only the pages the file saved show). */
   xfa?: 'dynamic' | 'hybrid'
+}
+
+/** After the document engine was restarted: the documents open again as they were, and the names of those left closed. */
+export interface EngineRestart {
+  docs: DocInfo[]
+  closed: string[]
 }
 
 /** A bookmark (outline entry), nested. */
@@ -192,9 +200,12 @@ export interface FormFieldInfo {
   name: string
   kind: 'text' | 'checkbox' | 'radio' | 'combo' | 'list' | 'button' | 'signature'
   box: [number, number, number, number]
+  /** The text; for a drop-down or list, the label of what is chosen. */
   value: string
   checked: boolean
+  /** The labels of a drop-down's or list's choices, and which are chosen, by position. */
   options: string[]
+  chosen: number[]
   multiline: boolean
   readOnly: boolean
   required: boolean
@@ -235,6 +246,8 @@ export interface CompareSide {
   words: CompareWordInfo[]
   /** PDF: page sizes in points. */
   pages?: Array<{ width: number; height: number }>
+  /** PDF: the pages (from 0) that are pictures without text, so their words could not be compared. */
+  pictures?: number[]
   /** Text: the text itself. */
   text?: string
 }
@@ -260,6 +273,8 @@ export interface MarkupInfo {
   box: [number, number, number, number]
   colour: string
   movable: boolean
+  /** Text markup: the lines it covers. */
+  lines?: Array<[number, number, number, number]>
   text: string
   author: string
   modified: number
@@ -552,8 +567,8 @@ export interface PowerApi {
   redactFind(id: string, query: { words: string[]; patterns: Array<'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'>; wholeWords: boolean }): Promise<Result<RedactSearch>>
   /** The redaction marks waiting to be applied. */
   redactMarks(id: string): Promise<Result<Array<{ page: number; box: [number, number, number, number] }>>>
-  /** Create PDF: Word, Excel, PowerPoint, web pages and text files as new PDFs (combined into one if asked). */
-  createPdf(paths: string[], combine: boolean): Promise<Result<{ docs: DocInfo[]; methods: Array<'office' | 'libreoffice' | 'built-in' | 'browser'>; notes?: string[] }>>
+  /** Create PDF: Word, Excel, PowerPoint, web pages and text files as new PDFs (combined into one if asked). `failed`: files that could not be, the rest made all the same. */
+  createPdf(paths: string[], combine: boolean): Promise<Result<{ docs: DocInfo[]; methods: Array<'office' | 'libreoffice' | 'built-in' | 'browser'>; notes?: string[]; failed: Array<{ name: string; reason: string }> }>>
   /** Which converters this PC has, for Create PDF's note. */
   officeApps(): Promise<{ word: boolean; excel: boolean; powerpoint: boolean; libreoffice: boolean }>
   /** Asks for files Create PDF can convert. */
@@ -649,8 +664,8 @@ export interface PowerApi {
   onUpdate(listener: (u: UpdateState) => void): () => void
   /** Files the operating system asks us to open (double-click, "Open with", "Edit with HonoKit", a second launch). */
   onOpenFiles(listener: (requests: OpenRequest[]) => void): () => void
-  /** The document engine crashed and was restarted: every open document is gone. */
-  onEngineRestarted(listener: () => void): () => void
+  /** The document engine was restarted; null when it took every open document with it. */
+  onEngineRestarted(listener: (now: EngineRestart | null) => void): () => void
 }
 
 /**
