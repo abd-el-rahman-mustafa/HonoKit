@@ -38,7 +38,7 @@ export function FormLayer({ view, page, scale }: { view: DocView; page: number; 
     }
   }, [visible, info.id, info.revision, page])
   const highlight = view.forms?.highlight ?? true
-  const fill = (f: FormFieldInfo, value: string | boolean): Promise<unknown> => apply(info.id, { op: 'fillForm', values: [{ page, index: f.index, value }] }, f.name || 'Form')
+  const fill = (f: FormFieldInfo, value: string | boolean | number): Promise<unknown> => apply(info.id, { op: 'fillForm', values: [{ page, index: f.index, value }] }, f.name || 'Form')
   return (
     <div ref={layer} className="pointer-events-none absolute inset-0 z-10" data-form-layer="">
       {fields
@@ -50,7 +50,7 @@ export function FormLayer({ view, page, scale }: { view: DocView; page: number; 
   )
 }
 
-function Field({ docId, fieldKey, field: f, scale, highlight, onFill }: { docId: string; fieldKey: string; field: FormFieldInfo; scale: number; highlight: boolean; onFill: (v: string | boolean) => Promise<unknown> }) {
+function Field({ docId, fieldKey, field: f, scale, highlight, onFill }: { docId: string; fieldKey: string; field: FormFieldInfo; scale: number; highlight: boolean; onFill: (v: string | boolean | number) => Promise<unknown> }) {
   const t = useT()
   const [text, setText] = useState(f.value)
   const [focused, setFocused] = useState(false)
@@ -93,14 +93,15 @@ function Field({ docId, fieldKey, field: f, scale, highlight, onFill }: { docId:
       <select
         aria-label={f.name}
         title={f.name}
-        value={f.value}
-        onChange={(e) => onFill(e.target.value)}
+        // By position: two choices may read the same, or keep the same value in the file.
+        value={f.chosen[0] ?? ''}
+        onChange={(e) => onFill(Number(e.target.value))}
         className={clsx('pointer-events-auto absolute cursor-pointer appearance-none bg-transparent text-transparent outline-none focus:ring-2 focus:ring-accent', tint, outline)}
         style={style}
       >
-        {!f.options.includes(f.value) && <option value={f.value}>{f.value || '—'}</option>}
-        {f.options.map((o) => (
-          <option key={o} value={o} className="text-black">
+        {f.chosen.length === 0 && <option value="" disabled>{f.value || '—'}</option>}
+        {f.options.map((o, i) => (
+          <option key={i} value={i} className="text-black">
             {o}
           </option>
         ))}

@@ -1,20 +1,15 @@
-import { PDFDocument, rgb } from 'pdf-lib'
-import { autoFieldSize } from '@shared/fieldText'
-import { detectDirection } from './bidi'
 import { PdfError } from './errors'
+import { choiceText, choicesOf, chosenOf, daOfObject, drawAllFields, drawChoiceField, drawTextField, fieldFlags, FF_PASSWORD } from './fielddraw'
 import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { defaultFieldText } from './passwordfields'
-import { contentOf, drawLine, FontSet, measureLine } from './stamp'
+import { compacted } from './sharing'
 import { extractLines } from './text'
-import { hardLines } from './rows'
-import { isIdentity, pageUnit, shownTurn, turnMatrix } from './upright'
+import { pageUnit, shownTurn } from './upright'
 
 /**
  * Filling in PDF forms (AcroForm) (docs/decisions.md §47): text fields, checkboxes, radio
- * buttons, drop-down and list boxes. MuPDF sets the values and draws checkboxes, radios and
- * choices; a text field's look is drawn by us — MuPDF's own drawing cannot shape Arabic
- * (tested: nothing shows) — with the field's size, colour and alignment, and wrapping for a
- * multi-line field.
+ * buttons, drop-down and list boxes. MuPDF sets texts, checkboxes and radios; the look of a text,
+ * drop-down or list is drawn by us (fielddraw.ts).
  */
 
 type Box = [number, number, number, number]
@@ -28,10 +23,13 @@ export interface FormField {
   name: string
   kind: FieldKind
   box: Box
+  /** The text; for a drop-down or list, the label of what is chosen. */
   value: string
   /** Checkbox or radio button: this one is on. */
   checked: boolean
+  /** The labels of a drop-down's or list's choices, and which are chosen, by position: two may read the same. */
   options: string[]
+  chosen: number[]
   multiline: boolean
   readOnly: boolean
   required: boolean
@@ -64,15 +62,17 @@ export function formFields(doc: PdfDoc, pageIndex?: number): FormField[] {
         const kind = kindOf(w)
         const flags = w.getFieldFlags()
         const r = w.getRect()
+        const choices = kind === 'combo' || kind === 'list' ? choicesOf(w.getObject()) : []
         out.push({
           page: p,
           index,
           name: w.getName(),
           kind,
           box: [r[0], r[1], r[2], r[3]],
-          value: kind === 'checkbox' || kind === 'radio' ? '' : w.getValue(),
+          value: kind === 'checkbox' || kind === 'radio' ? '' : kind === 'combo' || kind === 'list' ? choiceText(w.getObject(), choices) : w.getValue(),
           checked: kind === 'checkbox' || kind === 'radio' ? isOn(w) : false,
-          options: kind === 'combo' || kind === 'list' ? w.getOptions() : [],
+          options: choices.map((c) => c.label),
+          chosen: choices.length > 0 ? chosenOf(w.getObject(), choices).positions : [],
           multiline: kind === 'text' && w.isMultiline(),
           readOnly: (flags & mupdf.PDFWidget.FIELD_IS_READ_ONLY) !== 0,
           required: (flags & mupdf.PDFWidget.FIELD_IS_REQUIRED) !== 0,
@@ -85,41 +85,6 @@ export function formFields(doc: PdfDoc, pageIndex?: number): FormField[] {
   }
   return out
 }
-
-/** Font size and colour from the field's default appearance ("/Helv 12 Tf 0 g"); 0 = fit. */
-function daOf(w: mupdf.PDFWidget): string {
-  return daOfObject(w.getObject())
-}
-
-function daOfObject(widget: mupdf.PDFObject): string {
-  try {
-    const obj = widget.getInheritable('DA')
-    return obj.isString() ? obj.asString() : ''
-  } catch {
-    return ''
-  }
-}
-
-function appearanceOf(da: string): { size: number; colour: string } {
-  const size = Number(/([\d.]+)\s+Tf/.exec(da)?.[1] ?? 0)
-  const rgbMatch = /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg/.exec(da)
-  const grey = /([\d.]+)\s+g\b/.exec(da)
-  const c = rgbMatch ? [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])] : grey ? [Number(grey[1]), Number(grey[1]), Number(grey[1])] : [0, 0, 0]
-  return { size, colour: `#${c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('')}` }
-}
-
-/** A field flag (/Ff, inherited from the field). */
-function fieldFlags(obj: mupdf.PDFObject): number {
-  try {
-    const ff = obj.getInheritable('Ff')
-    return ff.isNumber() ? ff.asNumber() : 0
-  } catch {
-    return 0
-  }
-}
-
-const FF_MULTILINE = 1 << 12
-const FF_PASSWORD = 1 << 13
 
 const numOf = (o: mupdf.PDFObject): number => (o.isIndirect() ? o.asIndirect() : -1)
 
@@ -231,92 +196,6 @@ export function removeFieldsOf(doc: PdfDoc, widgets: mupdf.PDFObject[]): Set<num
   return removed
 }
 
-/** Draws a text field's value as its appearance: shaped, aligned as the field says (or by its direction), wrapped if multi-line. */
-async function drawTextField(doc: PdfDoc, widget: mupdf.PDFObject, value: string, da: string): Promise<void> {
-  const rect = widget.get('Rect')
-  const [x0, y0, x1, y1] = [0, 1, 2, 3].map((i) => rect.get(i).asNumber())
-  // A password field shows bullets, never the characters (F1).
-  if (fieldFlags(widget) & FF_PASSWORD) value = '•'.repeat([...value].length)
-  // A field turned by /MK /R (fields on a turned page, as Acrobat makes them) is drawn upright
-  // in its own box and turned into /Rect by the appearance's /Matrix.
-  const mk = widget.get('MK')
-  const r = mk.isDictionary() && mk.get('R').isNumber() ? mk.get('R').asNumber() : 0
-  const sideways = Math.abs(Math.round(r / 90)) % 2 === 1
-  const width = Math.abs(sideways ? y1! - y0! : x1! - x0!)
-  const height = Math.abs(sideways ? x1! - x0! : y1! - y0!)
-  const pdf = await PDFDocument.create()
-  const sheet = pdf.addPage([width, height])
-  const fonts = new FontSet(pdf)
-  const { size: asked, colour } = appearanceOf(da)
-  // The field's own frame: background and border colours (/MK) and border width (/BS).
-  const colourOf = (key: string): [number, number, number] | null => {
-    const a = mk.isDictionary() ? mk.get(key) : null
-    if (!a || !a.isArray() || a.length === 0) return null
-    const v = Array.from({ length: a.length }, (_, i) => a.get(i).asNumber())
-    return v.length === 1 ? [v[0]!, v[0]!, v[0]!] : v.length === 3 ? [v[0]!, v[1]!, v[2]!] : v.length === 4 ? [1 - Math.min(1, v[0]! + v[3]!), 1 - Math.min(1, v[1]! + v[3]!), 1 - Math.min(1, v[2]! + v[3]!)] : null
-  }
-  const background = colourOf('BG')
-  const border = colourOf('BC')
-  const bs = widget.get('BS')
-  const borderWidth = bs.isDictionary() && bs.get('W').isNumber() ? bs.get('W').asNumber() : 1
-  if (background) sheet.drawRectangle({ x: 0, y: 0, width, height, color: rgb(...background) })
-  if (border && borderWidth > 0) sheet.drawRectangle({ x: borderWidth / 2, y: borderWidth / 2, width: width - borderWidth, height: height - borderWidth, borderColor: rgb(...border), borderWidth })
-  const multiline = (fieldFlags(widget) & FF_MULTILINE) !== 0
-  // A size the field cannot hold (some tools write one fitted to the empty box) counts as "fit".
-  const fits = asked > 0 && (multiline ? asked * 2.4 <= height : asked <= height * 0.9)
-  let size = fits ? asked : autoFieldSize(height, multiline)
-  const pad = 2 + (border ? borderWidth : 0)
-  const q = widget.getInheritable('Q')
-  const rtl = detectDirection(value) === 'rtl'
-  const align = q.isNumber() ? [0, 0.5, 1][q.asNumber()] ?? 0 : rtl ? 1 : 0
-  const lines: string[] = []
-  if (multiline) {
-    for (const paragraph of hardLines(value)) {
-      let line = ''
-      for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-        const next = line ? `${line} ${word}` : word
-        if (line && (await measureLine(fonts, next, size, false)).width > width - 2 * pad) {
-          lines.push(line)
-          line = word
-        } else line = next
-      }
-      lines.push(line)
-    }
-  } else {
-    lines.push(value)
-    // A single line too long for the field shrinks to fit, as Acrobat's auto size does.
-    const needed = (await measureLine(fonts, value, size, false)).width
-    if (!fits && needed > width - 2 * pad) size = Math.max(4, size * ((width - 2 * pad) / needed))
-  }
-  for (const [i, line] of lines.entries()) {
-    const baseline = multiline ? height - pad - size * (i * 1.2 + 0.9) : (height - size * 0.7) / 2
-    const x = align === 0 ? pad : align === 1 ? width - pad : width / 2
-    await drawLine(fonts, sheet, line, { x, y: baseline, alignX: align, centreY: false }, { size, bold: false, colour, opacity: 1, rotation: 0 })
-  }
-  const overlay = openPdf(new Uint8Array(await pdf.save()))
-  try {
-    const source = overlay.findPage(0)
-    const form = doc.newDictionary()
-    form.put('Type', doc.newName('XObject'))
-    form.put('Subtype', doc.newName('Form'))
-    const bbox = doc.newArray()
-    for (const v of [0, 0, width, height]) bbox.push(v)
-    form.put('BBox', bbox)
-    const matrix = turnMatrix(r)
-    if (!isIdentity(matrix)) {
-      const m = doc.newArray()
-      for (const v of matrix) m.push(v)
-      form.put('Matrix', m)
-    }
-    form.put('Resources', doc.newGraftMap().graftObject(source.get('Resources')))
-    const ap = doc.newDictionary()
-    ap.put('N', doc.addStream(contentOf(source), form))
-    widget.put('AP', ap)
-  } finally {
-    free(overlay)
-  }
-}
-
 // --- XFA forms ----------------------------------------------------------------------------
 
 /**
@@ -414,14 +293,60 @@ function refuseDynamicXfa(doc: PdfDoc): void {
     throw Object.assign(new PdfError('unsupported', 'This is a dynamic XFA form (Adobe LiveCycle). Its pages can only be shown and filled in Adobe Acrobat or Adobe Reader.'), { key: 'xfa.dynamic' })
 }
 
-export type FieldValue = { page: number; index: number; value: string | boolean }
+/** Gives the button fields that repeat `field`'s name its value too, each widget in the state of that name. */
+function followButton(doc: PdfDoc, field: mupdf.PDFObject): void {
+  const v = field.getInheritable('V')
+  const state = v.isName() ? v.asName() : 'Off'
+  for (const twin of twinsOf(doc, field, 'Btn')) {
+    twin.put('V', doc.newName(state))
+    for (const w of widgetsOf(twin)) {
+      if (numOf(w) !== numOf(twin)) w.delete('V')
+      const ap = w.get('AP')
+      const states = ap.isDictionary() ? ap.get('N') : null
+      w.put('AS', doc.newName(!states?.isDictionary() || states.isStream() || !states.get(state).isNull() ? state : 'Off'))
+    }
+  }
+}
+
+/** `value` for a drop-down or list: the choice's position, or its words. */
+export type FieldValue = { page: number; index: number; value: string | boolean | number }
+
+/**
+ * Chooses in a drop-down or list. The file keeps the choice's own value, not the label people read
+ * (PDF 32000 §12.7.4.4): a program reading "AE" for "United Arab Emirates" expects "AE" back. Its
+ * position goes in /I, which tells choices with one value apart; words that are none of the choices
+ * (an editable drop-down) have none.
+ */
+function choose(doc: PdfDoc, field: mupdf.PDFObject, value: string | boolean | number): void {
+  const choices = choicesOf(field)
+  let at = typeof value === 'number' ? value : choices.findIndex((c) => c.label === String(value))
+  if (at < 0) at = choices.findIndex((c) => c.code === String(value))
+  const choice = choices[at]
+  if (typeof value === 'number' && !choice) throw new PdfError('bad-arguments', 'That choice is no longer there.')
+  for (const one of [field, ...twinsOf(doc, field, 'Ch')]) {
+    one.put('V', doc.newString(choice ? choice.code : String(value)))
+    if (choice) {
+      const position = doc.newArray()
+      position.push(at)
+      one.put('I', position)
+    } else one.delete('I')
+    for (const w of widgetsOf(one)) {
+      if (numOf(w) === numOf(one)) continue
+      w.delete('V')
+      w.delete('I')
+    }
+  }
+}
 
 export async function fillForm(bytes: Uint8Array, values: FieldValue[], password?: string): Promise<Uint8Array> {
   const doc = openPdf(bytes, password)
   try {
     refuseDynamicXfa(doc)
     const drawn: Array<{ w: mupdf.PDFWidget; value: string; da: string; others: Array<{ obj: mupdf.PDFObject; da: string }> }> = []
+    const chosen: Array<{ obj: mupdf.PDFObject; list: boolean }> = []
     const pages: mupdf.PDFPage[] = []
+    /** Widgets drawn by us from their new value. */
+    const done = new Set<number>()
     try {
       for (const v of values) {
         if (v.page < 0 || v.page >= doc.countPages()) throw new PdfError('bad-arguments', 'No such page.')
@@ -433,13 +358,17 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
         const kind = kindOf(w)
         if (kind === 'checkbox' || kind === 'radio') {
           if (isOn(w) !== Boolean(v.value)) w.toggle()
+          followButton(doc, fieldOf(w.getObject()))
         } else if (kind === 'combo' || kind === 'list') {
-          w.setChoiceValue(String(v.value))
+          const field = fieldOf(w.getObject())
+          choose(doc, field, v.value)
+          for (const one of [field, ...twinsOf(doc, field, 'Ch')]) for (const obj of widgetsOf(one)) chosen.push({ obj, list: kind === 'list' })
+          continue
         } else if (kind === 'text') {
           const max = w.getMaxLen()
           const text = max > 0 ? String(v.value).slice(0, max) : String(v.value)
           // MuPDF writes its own fitted size into /DA; keep the field's setting and put it back.
-          const da = daOf(w)
+          const da = daOfObject(w.getObject())
           // The field's other widgets (the same value shown twice, F2) get our drawing too.
           const self = numOf(w.getObject())
           const field = fieldOf(w.getObject())
@@ -460,6 +389,10 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
         } else throw new PdfError('unsupported', 'This kind of field cannot be filled in here.')
         w.update()
       }
+      for (const { obj, list } of chosen) {
+        await drawChoiceField(doc, obj, list, daOfObject(obj))
+        done.add(numOf(obj))
+      }
       // After MuPDF's own update, so it does not draw over ours.
       for (const d of drawn) {
         // Rich text (/RV) would be shown by readers instead of the new value.
@@ -471,6 +404,7 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
         // (§99). The value itself is taken out of every password field as the file is written.
         const shown = password ? (defaultFieldText(fieldOf(d.w.getObject())) ?? '') : d.value
         for (const { obj, da } of [{ obj: d.w.getObject(), da: d.da }, ...d.others]) {
+          done.add(numOf(obj))
           await drawTextField(doc, obj, shown, da)
           if (da && obj.get('DA').isString()) obj.put('DA', doc.newString(da))
         }
@@ -479,14 +413,14 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
       free(...pages)
     }
     // Readers should show our drawing, not make their own.
-    const acro = doc.getTrailer().get('Root').get('AcroForm')
-    if (acro.isDictionary()) acro.delete('NeedAppearances')
+    await drawAllFields(doc, done)
     // A hybrid form's XFA would bring the old values back in Acrobat (see xfaKind).
     // Taking the packet out only unlinks it: a plain save keeps what nothing points at, so the
     // old values would still be in the file for anyone to read back (§100). The file is written
     // again with its unused objects collected whenever a packet went.
     const strippedXfa = dropXfa(doc)
-    return saveBytes(doc, strippedXfa ? 'garbage=deduplicate,compress' : undefined)
+    const filled = saveBytes(doc)
+    return strippedXfa ? compacted(filled, password, 'garbage=deduplicate,compress') : filled
   } finally {
     free(doc)
   }

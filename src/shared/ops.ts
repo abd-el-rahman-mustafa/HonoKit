@@ -356,10 +356,10 @@ export const FormatTextOp = z.object({
   scale: z.number().min(0.25).max(4).optional(),
   colour: colour.optional()
 })
-/** Form filling: values for fields named by page and widget index (docs/decisions.md §47). */
+/** Form filling: values for fields named by page and widget index (docs/decisions.md §47); a choice of a drop-down or list by its position. */
 export const FillFormOp = z.object({
   op: z.literal('fillForm'),
-  values: z.array(z.object({ page, index: z.number().int().min(0), value: z.union([z.string().max(100_000), z.boolean()]) })).min(1).max(5000)
+  values: z.array(z.object({ page, index: z.number().int().min(0), value: z.union([z.string().max(100_000), z.boolean(), z.number().int().min(0)]) })).min(1).max(5000)
 })
 export const RedactUnmarkOp = z.object({ op: z.literal('redactUnmark'), page, box })
 

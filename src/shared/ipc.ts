@@ -200,9 +200,12 @@ export interface FormFieldInfo {
   name: string
   kind: 'text' | 'checkbox' | 'radio' | 'combo' | 'list' | 'button' | 'signature'
   box: [number, number, number, number]
+  /** The text; for a drop-down or list, the label of what is chosen. */
   value: string
   checked: boolean
+  /** The labels of a drop-down's or list's choices, and which are chosen, by position. */
   options: string[]
+  chosen: number[]
   multiline: boolean
   readOnly: boolean
   required: boolean

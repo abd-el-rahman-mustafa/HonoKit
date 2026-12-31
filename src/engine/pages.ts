@@ -1,7 +1,10 @@
 import { PdfError } from './errors'
 import { keepFieldDefaults } from './formfonts'
+import { beforeRemoving, letGo } from './gonepages'
 import { free, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
+import { openForPages, settlePageTree } from './pagetree'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
+import { clone, compacted } from './sharing'
 
 /**
  * Page-level operations: what moves, removes, rotates or trims whole pages.
@@ -16,7 +19,7 @@ function assertPages(doc: PdfDoc, pages: number[]): void {
 }
 
 export function pageCount(bytes: Uint8Array, password?: string): number {
-  const doc = openPdf(bytes, password)
+  const doc = openForPages(bytes, password)
   try {
     return doc.countPages()
   } finally {
@@ -57,21 +60,22 @@ export function deletePages(bytes: Uint8Array, pages: number[], password?: strin
  *
  * Done in place with MuPDF's rearrangePages rather than by copying pages into a
  * new document: a copy loses the document's bookmarks, form fields and everything
- * else that lives outside the pages (test/pages.test.ts checks both survive).
+ * else that lives outside the pages (test/pages.test.ts checks both survive). Nothing leads to a
+ * removed page afterwards (§159), so Save, or `compacted`, leaves it out of the file.
  */
 export function keepPages(bytes: Uint8Array, pages: number[], password?: string): Uint8Array {
-  const doc = openPdf(bytes, password)
+  const doc = openForPages(bytes, password)
   try {
     assertPages(doc, pages)
     const root = doc.getTrailer().get('Root')
     const acroForm = root.get('AcroForm')
     const catalog: Array<[string, mupdf.PDFObject]> = []
     root.forEach((value, key) => catalog.push([String(key), value]))
-    const before = Array.from({ length: doc.countPages() }, (_, i) => doc.findPage(i).asIndirect())
+    const before = beforeRemoving(doc, pages)
     doc.rearrangePages(pages)
-    separateRepeats(doc)
-    restoreFormFields(doc, acroForm)
-    restoreCatalog(doc, catalog, pages, before)
+    const split = separateRepeats(doc)
+    restoreFormFields(doc, acroForm, split)
+    letGo(doc, before, restoreCatalog(doc, catalog, pages, before.pages))
     // The output intent, Info and XMP stay (§82); a PDF/UA or PDF/A-a claim goes with the last tagged content.
     withdrawClaims(doc, { untagged: catalog.some(([k]) => k === 'StructTreeRoot') && doc.getTrailer().get('Root').get('StructTreeRoot').isNull() })
     return saveBytes(doc)
@@ -81,22 +85,6 @@ export function keepPages(bytes: Uint8Array, pages: number[], password?: string)
 }
 
 // --- One page object per page ------------------------------------------------------------------
-
-/** A copy of a direct value (arrays and dictionaries are not shared); indirect objects stay shared. */
-function clone(doc: PdfDoc, value: mupdf.PDFObject, depth = 0): mupdf.PDFObject {
-  if (value.isIndirect() || depth > 32) return value
-  if (value.isArray()) {
-    const out = doc.newArray()
-    for (let i = 0; i < value.length; i++) out.push(clone(doc, value.get(i), depth + 1))
-    return out
-  }
-  if (value.isDictionary()) {
-    const out = doc.newDictionary()
-    value.forEach((v, k) => out.put(String(k), clone(doc, v, depth + 1)))
-    return out
-  }
-  return value
-}
 
 /** A new stream object with the same (still encoded) data and a copy of the dictionary. */
 function copyStream(doc: PdfDoc, stream: mupdf.PDFObject): mupdf.PDFObject {
@@ -129,6 +117,46 @@ const subtypeOf = (o: mupdf.PDFObject): string => {
 
 /** The keys that belong to a form field rather than to its widget (PDF 32000 §12.7.3.1, §12.7.4). */
 const FIELD_KEYS = ['FT', 'T', 'TU', 'TM', 'Ff', 'V', 'DV', 'Opt', 'TI', 'I', 'MaxLen', 'Lock', 'SV', 'RV', 'DS'] as const
+/** The scripts of /AA that belong to the field: typing, format, check and calculation (§12.6.3). */
+const FIELD_ACTIONS = ['K', 'F', 'V', 'C'] as const
+
+/**
+ * Makes a widget that is also its field into the first widget of a field of its own, so that it can
+ * have others. The field takes its place in the field tree: under the same parent when it has one
+ * (a field named "person.name"), where a second widget beside it would be a second field of that name.
+ */
+function splitField(doc: PdfDoc, widget: mupdf.PDFObject): mupdf.PDFObject {
+  const field = doc.addObject(doc.newDictionary())
+  for (const k of FIELD_KEYS) {
+    const v = widget.get(k)
+    if (v.isNull()) continue
+    field.put(k, clone(doc, v))
+    widget.delete(k)
+  }
+  for (const k of ['DA', 'Q', 'DR'] as const) if (!widget.get(k).isNull()) field.put(k, clone(doc, widget.get(k)))
+  const actions = widget.get('AA')
+  if (actions.isDictionary() && FIELD_ACTIONS.some((k) => !actions.get(k).isNull())) {
+    const [ours, theirs] = [doc.newDictionary(), doc.newDictionary()]
+    actions.forEach((v, k) => ((FIELD_ACTIONS as readonly string[]).includes(String(k)) ? ours : theirs).put(String(k), clone(doc, v)))
+    field.put('AA', ours)
+    widget.put('AA', theirs)
+  }
+  const parent = widget.get('Parent')
+  if (parent.isDictionary()) {
+    field.put('Parent', parent)
+    const kids = arrayAt(doc, parent, 'Kids')
+    let placed = false
+    for (let i = 0; i < kids.length; i++) {
+      if (!kids.get(i).isIndirect() || kids.get(i).asIndirect() !== widget.asIndirect()) continue
+      kids.put(i, field)
+      placed = true
+    }
+    if (!placed) kids.push(field)
+  }
+  widget.put('Parent', field)
+  arrayAt(doc, field, 'Kids').push(widget)
+  return field
+}
 
 /** The array an object list in /Kids or /Annots is; created when missing. */
 function arrayAt(doc: PdfDoc, owner: mupdf.PDFObject, key: string): mupdf.PDFObject {
@@ -145,9 +173,9 @@ function arrayAt(doc: PdfDoc, owner: mupdf.PDFObject, key: string): mupdf.PDFObj
  * Copies of a page's annotations for another page of the same document, as Acrobat's Duplicate
  * does: each copy is a new object pointing (/P) at the new page, a note's popup comes along, and a
  * widget becomes a second widget of the same field (same name, same value). A widget that is its
- * own field is split into a field with two widgets.
+ * own field is split into a field with two widgets, noted in `split` by the widget's number.
  */
-function copyAnnotsWithin(doc: PdfDoc, annots: mupdf.PDFObject, page: mupdf.PDFObject): mupdf.PDFObject {
+function copyAnnotsWithin(doc: PdfDoc, annots: mupdf.PDFObject, page: mupdf.PDFObject, split: Map<number, mupdf.PDFObject>): mupdf.PDFObject {
   const out = doc.newArray()
   if (!annots.isArray()) return out
   const map = new Map<number, mupdf.PDFObject>()
@@ -163,6 +191,8 @@ function copyAnnotsWithin(doc: PdfDoc, annots: mupdf.PDFObject, page: mupdf.PDFO
   const local = (v: mupdf.PDFObject): mupdf.PDFObject | undefined => (v.isIndirect() ? map.get(v.asIndirect()) : undefined)
   for (const [a, copy] of items) {
     const widget = subtypeOf(a) === 'Widget'
+    // Before copying: what goes to the field is not the copy's either.
+    if (widget && a.isIndirect() && (a.get('T').isString() || (a.get('FT').isName() && !a.get('Parent').isDictionary()))) split.set(a.asIndirect(), splitField(doc, a))
     a.forEach((v, key) => {
       const k = String(key)
       if (k === 'P' || k === 'StructParent') return
@@ -178,21 +208,7 @@ function copyAnnotsWithin(doc: PdfDoc, annots: mupdf.PDFObject, page: mupdf.PDFO
     })
     copy.put('P', page)
     if (!widget) continue
-    let field = a.get('Parent')
-    if (!field.isDictionary() && a.isIndirect() && (a.get('FT').isName() || a.get('T').isString())) {
-      // A widget that is also its field: make the field a parent of both widgets.
-      field = doc.addObject(doc.newDictionary())
-      for (const k of FIELD_KEYS) {
-        const v = a.get(k)
-        if (v.isNull()) continue
-        field.put(k, v)
-        a.delete(k)
-        copy.delete(k)
-      }
-      for (const k of ['DA', 'Q', 'DR'] as const) if (!a.get(k).isNull()) field.put(k, clone(doc, a.get(k)))
-      a.put('Parent', field)
-      arrayAt(doc, field, 'Kids').push(a)
-    }
+    const field = a.get('Parent')
     if (field.isDictionary()) {
       copy.put('Parent', field)
       arrayAt(doc, field, 'Kids').push(copy)
@@ -205,7 +221,7 @@ function copyAnnotsWithin(doc: PdfDoc, annots: mupdf.PDFObject, page: mupdf.PDFO
 const INHERITABLE = ['Resources', 'MediaBox', 'CropBox', 'Rotate'] as const
 
 /** A new page object showing the same page: own content streams, resources dictionary and annotations. */
-function copyPage(doc: PdfDoc, page: mupdf.PDFObject): mupdf.PDFObject {
+function copyPage(doc: PdfDoc, page: mupdf.PDFObject, split: Map<number, mupdf.PDFObject>): mupdf.PDFObject {
   const dict = doc.newDictionary()
   page.forEach((v, key) => {
     const k = String(key)
@@ -243,16 +259,18 @@ function copyPage(doc: PdfDoc, page: mupdf.PDFObject): mupdf.PDFObject {
   } else if (contents.isStream()) dict.put('Contents', copyStream(doc, contents))
   const copy = doc.addObject(dict)
   const annots = page.get('Annots')
-  if (annots.isArray() && annots.length > 0) copy.put('Annots', copyAnnotsWithin(doc, annots, copy))
+  if (annots.isArray() && annots.length > 0) copy.put('Annots', copyAnnotsWithin(doc, annots, copy, split))
   return copy
 }
 
 /**
  * MuPDF's rearrangePages puts the same page object in the page tree once per listing, so a
  * duplicated page was one page shown twice: rotating, redacting or marking up the copy changed
- * the original too. Every repeat gets a page object of its own.
+ * the original too. Every repeat gets a page object of its own. Returns the fields made of widgets
+ * that were their own field, by the widget's number.
  */
-function separateRepeats(doc: PdfDoc): void {
+function separateRepeats(doc: PdfDoc): Map<number, mupdf.PDFObject> {
+  const split = new Map<number, mupdf.PDFObject>()
   const seen = new Set<number>()
   const count = doc.countPages()
   for (let i = 0; i < count; i++) {
@@ -262,10 +280,11 @@ function separateRepeats(doc: PdfDoc): void {
       seen.add(num)
       continue
     }
-    const copy = copyPage(doc, page)
+    const copy = copyPage(doc, page, split)
     doc.deletePage(i)
     doc.insertPage(i, copy)
   }
+  return split
 }
 
 // --- The catalogue after rearranging ------------------------------------------------------------
@@ -358,9 +377,10 @@ function relabel(doc: PdfDoc, labels: mupdf.PDFObject, order: number[]): mupdf.P
 /**
  * The structure tree (tagged PDF) after pages were removed: elements whose content lay only on
  * removed pages go, with their entries in the parent tree and the ID tree, so the removed pages are
- * not kept in the file through them. Returns false when nothing is left.
+ * not kept in the file through them. `any` is false when nothing is left; `removed` are the elements
+ * that went, by object number.
  */
-function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): boolean {
+function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): { any: boolean; removed: number[] } {
   const kept = new Set<number>()
   const visited = new Set<number>()
   const onGone = (pg: number | null): boolean => pg !== null && gone.has(pg)
@@ -445,16 +465,18 @@ function pruneStructure(doc: PdfDoc, tree: mupdf.PDFObject, gone: Set<number>): 
     idTree.put('Names', names)
     tree.put('IDTree', idTree)
   }
-  return any !== false
+  return { any: any !== false, removed: [...visited].filter((n) => !kept.has(n)) }
 }
 
 /**
  * MuPDF's rearrangePages rebuilds the catalogue with little more than the page tree: page labels,
  * the structure tree (tagged PDF), the document's language, viewer preferences, mark info, open
  * action and so on were lost on every keep, delete, reorder, extract, split or duplicate. Put
- * them back, adjusted to the new page order; what points at a removed page is dropped.
+ * them back, adjusted to the new page order; what points at a removed page is dropped. Returns the
+ * structure elements that went with the pages.
  */
-function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, order: number[], before: number[]): void {
+function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, order: number[], before: number[]): number[] {
+  let elements: number[] = []
   const root = doc.getTrailer().get('Root')
   const now = new Set(Array.from({ length: doc.countPages() }, (_, i) => doc.findPage(i).asIndirect()))
   const gone = new Set(before.filter((n) => !now.has(n)))
@@ -468,9 +490,12 @@ function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, 
         if (labels) root.put(key, labels)
         break
       }
-      case 'StructTreeRoot':
-        if (gone.size === 0 || pruneStructure(doc, value, gone)) root.put(key, value)
+      case 'StructTreeRoot': {
+        const left = gone.size === 0 ? { any: true, removed: [] } : pruneStructure(doc, value, gone)
+        elements = left.removed
+        if (left.any) root.put(key, value)
         break
+      }
       case 'OpenAction':
         if (!onRemovedPage(value, gone)) root.put(key, value)
         break
@@ -510,6 +535,7 @@ function restoreCatalog(doc: PdfDoc, catalog: Array<[string, mupdf.PDFObject]>, 
   const old = catalog.find(([k]) => k === 'Names')?.[1]
   const names = root.get('Names')
   if (old && old.isDictionary() && names.isDictionary()) old.forEach((tree, name) => name !== 'Dests' && names.get(String(name)).isNull() && names.put(String(name), tree))
+  return elements
 }
 
 /** True when a destination or GoTo action leads to a page that was removed. */
@@ -526,9 +552,10 @@ function onRemovedPage(target: mupdf.PDFObject, gone: Set<number>): boolean {
  * for an unchanged order, while the widgets stay on their pages: the form still
  * looks right but Acrobat no longer treats it as a form (test/review.test.ts).
  * Rebuild the list from the widgets that are left, and keep the form's own
- * dictionary (default fonts and appearance settings).
+ * dictionary (default fonts and appearance settings). `split`: fields that a widget was before; the
+ * calculation order (/CO) names them now.
  */
-function restoreFormFields(doc: PdfDoc, acroForm: mupdf.PDFObject): void {
+function restoreFormFields(doc: PdfDoc, acroForm: mupdf.PDFObject, split: Map<number, mupdf.PDFObject>): void {
   if (!acroForm.isDictionary()) return
   const root = doc.getTrailer().get('Root')
   if (!root.get('AcroForm').isDictionary()) root.put('AcroForm', acroForm)
@@ -552,6 +579,12 @@ function restoreFormFields(doc: PdfDoc, acroForm: mupdf.PDFObject): void {
     }
   }
   form.put('Fields', fields)
+  const order = form.get('CO')
+  if (!order.isArray()) return
+  for (let i = 0; i < order.length; i++) {
+    const field = order.get(i).isIndirect() ? split.get(order.get(i).asIndirect()) : undefined
+    if (field) order.put(i, field)
+  }
 }
 
 /** Inserts a copy of each listed page directly after itself. */
@@ -631,6 +664,7 @@ export function insertPdfPages(bytes: Uint8Array, at: number, other: Uint8Array,
     const total = doc.countPages()
     if (at < 0 || at > total) throw new PdfError('bad-arguments', `Cannot insert at page ${at + 1}.`)
     assertCanTakePages(donor)
+    settlePageTree(donor)
     const list = pages ?? Array.from({ length: donor.countPages() }, (_, i) => i)
     assertPages(donor, list)
     importPages(doc, donor, list, at)
@@ -995,6 +1029,7 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
         const src = openPdf(input.bytes, input.password)
         try {
           assertCanTakePages(src)
+          settlePageTree(src)
           importPages(out, src, Array.from({ length: src.countPages() }, (_, p) => p), out.countPages())
           carryAttachments(out, src)
           if (i === 0) copyMetadata(src, out)
@@ -1016,14 +1051,15 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
   }
 }
 
-/** Splits into one document per range; a range is an inclusive [from, to] pair of zero-based pages. */
+/**
+ * Splits into one document per range; a range is an inclusive [from, to] pair of zero-based pages.
+ * The parts are written to disk as they are, so each is saved without the pages it does not have.
+ */
 export function splitByRanges(bytes: Uint8Array, ranges: Array<[number, number]>, password?: string): Uint8Array[] {
-  const src = openPdf(bytes, password)
-  const total = src.countPages()
-  free(src)
+  const total = pageCount(bytes, password)
   return ranges.map(([from, to]) => {
     if (from < 0 || to >= total || from > to) throw new PdfError('bad-arguments', `Range ${from + 1}–${to + 1} is not valid (the document has ${total} pages).`)
-    return keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password)
+    return compacted(keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password), password)
   })
 }
 
