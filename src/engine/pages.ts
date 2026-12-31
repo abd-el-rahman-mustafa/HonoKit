@@ -1,9 +1,10 @@
 import { PdfError } from './errors'
 import { keepFieldDefaults } from './formfonts'
 import { beforeRemoving, letGo } from './gonepages'
-import { free, mupdf, newPdf, openPdf, rightsOf, SAVE_FINAL, saveBytes, type PdfDoc } from './mupdf'
+import { free, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
 import { openForPages, settlePageTree } from './pagetree'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
+import { clone, compacted } from './sharing'
 
 /**
  * Page-level operations: what moves, removes, rotates or trims whole pages.
@@ -60,10 +61,9 @@ export function deletePages(bytes: Uint8Array, pages: number[], password?: strin
  * Done in place with MuPDF's rearrangePages rather than by copying pages into a
  * new document: a copy loses the document's bookmarks, form fields and everything
  * else that lives outside the pages (test/pages.test.ts checks both survive). Nothing leads to a
- * removed page afterwards (§159), so saving with `SAVE_FINAL` leaves it out of the file; between
- * edits, `options` stays the quick save, which keeps what nothing leads to.
+ * removed page afterwards (§159), so Save, or `compacted`, leaves it out of the file.
  */
-export function keepPages(bytes: Uint8Array, pages: number[], password?: string, options?: string): Uint8Array {
+export function keepPages(bytes: Uint8Array, pages: number[], password?: string): Uint8Array {
   const doc = openForPages(bytes, password)
   try {
     assertPages(doc, pages)
@@ -78,29 +78,13 @@ export function keepPages(bytes: Uint8Array, pages: number[], password?: string,
     letGo(doc, before, restoreCatalog(doc, catalog, pages, before.pages))
     // The output intent, Info and XMP stay (§82); a PDF/UA or PDF/A-a claim goes with the last tagged content.
     withdrawClaims(doc, { untagged: catalog.some(([k]) => k === 'StructTreeRoot') && doc.getTrailer().get('Root').get('StructTreeRoot').isNull() })
-    return saveBytes(doc, options)
+    return saveBytes(doc)
   } finally {
     free(doc)
   }
 }
 
 // --- One page object per page ------------------------------------------------------------------
-
-/** A copy of a direct value (arrays and dictionaries are not shared); indirect objects stay shared. */
-function clone(doc: PdfDoc, value: mupdf.PDFObject, depth = 0): mupdf.PDFObject {
-  if (value.isIndirect() || depth > 32) return value
-  if (value.isArray()) {
-    const out = doc.newArray()
-    for (let i = 0; i < value.length; i++) out.push(clone(doc, value.get(i), depth + 1))
-    return out
-  }
-  if (value.isDictionary()) {
-    const out = doc.newDictionary()
-    value.forEach((v, k) => out.put(String(k), clone(doc, v, depth + 1)))
-    return out
-  }
-  return value
-}
 
 /** A new stream object with the same (still encoded) data and a copy of the dictionary. */
 function copyStream(doc: PdfDoc, stream: mupdf.PDFObject): mupdf.PDFObject {
@@ -1037,7 +1021,7 @@ export function splitByRanges(bytes: Uint8Array, ranges: Array<[number, number]>
   const total = pageCount(bytes, password)
   return ranges.map(([from, to]) => {
     if (from < 0 || to >= total || from > to) throw new PdfError('bad-arguments', `Range ${from + 1}–${to + 1} is not valid (the document has ${total} pages).`)
-    return keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password, SAVE_FINAL)
+    return compacted(keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password), password)
   })
 }
 

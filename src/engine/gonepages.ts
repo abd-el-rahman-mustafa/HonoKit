@@ -1,4 +1,5 @@
 import type { mupdf, PdfDoc } from './mupdf'
+import { clone } from './sharing'
 
 /**
  * What still leads to a page after it was taken out (Delete, Extract, Split). MuPDF drops the page
@@ -206,7 +207,7 @@ function cut(doc: PdfDoc, holder: mupdf.PDFObject, gone: Set<number>, depth: num
       }
       changed = true
       const next = nextAction(v, gone)
-      if (next) holder.put(i, next)
+      if (next) holder.put(i, clone(doc, next))
       else {
         holder.delete(i)
         // The value of a name or number tree goes with its key.
@@ -226,7 +227,7 @@ function cut(doc: PdfDoc, holder: mupdf.PDFObject, gone: Set<number>, depth: num
     }
     changed = true
     const next = nextAction(v, gone)
-    if (next) holder.put(key, next)
+    if (next) holder.put(key, clone(doc, next))
     else holder.delete(key)
   }
   return changed

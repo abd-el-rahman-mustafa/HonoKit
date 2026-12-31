@@ -87,6 +87,28 @@ describe('nothing keeps a removed page in the file', () => {
   })
 })
 
+describe('the parts Split writes', () => {
+  it('keep the fonts their pages took from the page tree', () => {
+    // The objects in use come last, so that writing the file without the others renumbers them.
+    const unused = Array.from({ length: 12 }, () => '<</Unused true>>')
+    const page = '<</Type/Page/Parent 14 0 R/MediaBox[0 0 600 800]/Contents 17 0 R>>'
+    const pdf = rawPdf([
+      '<</Type/Catalog/Pages 14 0 R>>',
+      ...unused,
+      '<</Type/Pages/Kids[15 0 R 16 0 R]/Count 2/Resources<</Font<</F 18 0 R>>>>>>',
+      page,
+      page,
+      ['', 'BT /F 12 Tf 40 700 Td (Words) Tj ET'],
+      '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'
+    ])
+    for (const part of splitByRanges(pdf, [[0, 0], [1, 1], [0, 1]])) {
+      look(part, (d) => {
+        for (let i = 0; i < d.countPages(); i++) expect(d.findPage(i).getInheritable('Resources').get('Font').get('F').get('BaseFont').asName()).toBe('Helvetica')
+      })
+    }
+  })
+})
+
 describe('what leads elsewhere is kept', () => {
   it('the other actions of a chain, on either side of the removed one', () => {
     const open = `<</S/JavaScript/JS(first)/Next<</S/GoTo/D[4 0 R/Fit]/Next<</S/JavaScript/JS(last)>>>>>>`
