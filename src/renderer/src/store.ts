@@ -1139,6 +1139,7 @@ export async function createPdfFrom(paths: string[], combine = false): Promise<v
   if (!r) return
   r.docs.forEach((d, i) => putDoc(d, i === r.docs.length - 1))
   set({ tool: null })
+  if (r.failed.length) toast('error', [t('create.failed', { files: r.failed.map((f) => f.name).join(', ') }), ...new Set(r.failed.map((f) => f.reason))].join(' '))
   // What our own converter could not draw faithfully is said with the note about it.
   if (r.methods.includes('built-in')) toast('info', [t('create.builtIn'), ...(r.notes ?? [])].join(' '))
 }

@@ -40,7 +40,7 @@ export interface MarkupInfo {
   kind: MarkupKind | 'other'
   box: Box
   colour: string
-  /** Markup that can be moved by dragging (text markup follows its text instead). */
+  /** Markup that can be moved by dragging (text markup follows its text instead; a locked one stays). */
   movable: boolean
   /** The comment written on it (a sticky note's text). */
   text: string
@@ -157,7 +157,7 @@ export function pageMarkups(doc: PdfDoc, pageIndex: number): MarkupInfo[] {
         kind,
         box: [b[0], b[1], b[2], b[3]],
         colour,
-        movable: kind !== 'highlight' && kind !== 'underline' && kind !== 'strikeout' && kind !== 'other',
+        movable: kind !== 'highlight' && kind !== 'underline' && kind !== 'strikeout' && kind !== 'other' && !safe(() => isLocked(annot.getObject()), false),
         text: safe(() => commentText(annot), ''),
         author: safe(() => annot.getAuthor(), ''),
         // No /M: unknown (MuPDF answers 1970 for it, which showed as "20,000 days ago").
@@ -329,6 +329,37 @@ function find(page: mupdf.PDFPage, index: number, box: Box): mupdf.PDFAnnotation
   throw new PdfError('bad-arguments', 'That markup is no longer there.')
 }
 
+/** The annotation flag Locked (ISO 32000-2 §12.5.3, bit 8): not to be deleted, moved or changed. */
+const LOCKED = 128
+
+function isLocked(annot: mupdf.PDFObject): boolean {
+  const flags = annot.get('F')
+  return flags.isNumber() && (flags.asNumber() & LOCKED) !== 0
+}
+
+/**
+ * A comment its author locked stays as it is, as in Acrobat (docs/decisions.md §160). Only here,
+ * where a person changes a comment: redaction still takes a locked one that lies under a mark.
+ */
+function refuseLocked(annot: mupdf.PDFAnnotation): void {
+  if (isLocked(annot.getObject())) throw Object.assign(new PdfError('unsupported', 'This comment is locked, so it cannot be changed or deleted.'), { key: 'error.markupLocked' })
+}
+
+/** How many locked comments the document has (their pop-ups aside). */
+function lockedCount(doc: PdfDoc): number {
+  let n = 0
+  for (let p = 0; p < doc.countPages(); p++) {
+    const annots = doc.findPage(p).get('Annots')
+    if (!annots.isArray()) continue
+    for (let i = 0; i < annots.length; i++) {
+      const annot = annots.get(i)
+      const subtype = annot.isDictionary() ? annot.get('Subtype') : null
+      if (subtype && !(subtype.isName() && subtype.asName() === 'Popup') && isLocked(annot)) n++
+    }
+  }
+  return n
+}
+
 const numOf = (o: mupdf.PDFObject): number => (o.isIndirect() ? o.asIndirect() : -1)
 
 /**
@@ -433,12 +464,16 @@ export function removeThreads(doc: PdfDoc, targets: Iterable<number>): Set<numbe
 export function removeMarkup(bytes: Uint8Array, pageIndex: number, index: number, box: Box, password?: string): Uint8Array {
   return withPage(bytes, pageIndex, password, (doc, page) => {
     const annot = find(page, index, box)
+    refuseLocked(annot)
     const n = numOf(annot.getObject())
     if (n < 0) {
       page.deleteAnnotation(annot)
       return
     }
+    // Its replies go with it: with a locked one among them nothing is deleted (nothing is saved here).
+    const locked = lockedCount(doc)
     removeThreads(doc, [n])
+    if (lockedCount(doc) < locked) throw Object.assign(new PdfError('unsupported', 'This comment has a locked reply, so it cannot be deleted.'), { key: 'error.replyLocked' })
   }).bytes
 }
 
@@ -449,6 +484,7 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
     const page = doc.loadPage(pageIndex) as mupdf.PDFPage
     try {
       const annot = find(page, index, box)
+      refuseLocked(annot)
       if (recalled(annot)) {
         // Our own drawing (stamp, text box, callout): MuPDF's setters would make it draw its own
         // at save, so the text, date and drawing are written directly.
@@ -480,6 +516,7 @@ export async function reviseMarkup(bytes: Uint8Array, pageIndex: number, index: 
 export function moveMarkup(bytes: Uint8Array, pageIndex: number, index: number, box: Box, dx: number, dy: number, password?: string): Uint8Array {
   return withPage(bytes, pageIndex, password, (doc, page) => {
     const annot = find(page, index, box)
+    refuseLocked(annot)
     if (recalled(annot) || annot.getType() === 'Stamp' || annot.getType() === 'FreeText') {
       moveDrawn(doc, page, annot, dx, dy)
       touch(doc, annot)

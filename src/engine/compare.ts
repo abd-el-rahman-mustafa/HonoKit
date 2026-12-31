@@ -1,5 +1,5 @@
-import { foldChar, extractLines, type TextLine } from './text'
-import type { PdfDoc } from './mupdf'
+import { countLetters, foldChar, extractLines, HAS_TEXT, type TextLine } from './text'
+import { free, mupdf, rgbOf, type PdfDoc } from './mupdf'
 
 /**
  * Compare two documents word by word (docs/decisions.md §45): two PDFs, two texts, or a PDF
@@ -64,6 +64,65 @@ export function pdfWords(doc: PdfDoc): CompareWord[] {
     }
   }
   return out
+}
+
+/**
+ * Pages that are pictures, whose words cannot be compared (docs/decisions.md §160): a page that shows
+ * something but has no text, and a scan with hardly any (a page number stamped on it). Two different
+ * scans have no words that differ, so "No differences" would be untrue. An empty page is not one.
+ */
+export function picturePages(doc: PdfDoc): number[] {
+  const out: number[] = []
+  for (let p = 0; p < doc.countPages(); p++) {
+    const letters = countLetters(extractLines(doc, p))
+    if (letters >= HAS_TEXT) continue
+    const { drawn, scan } = shows(doc, p)
+    if (scan || (drawn && letters === 0)) out.push(p)
+  }
+  return out
+}
+
+/** Whether a page draws anything, and whether a picture covers half of it or more. */
+function shows(doc: PdfDoc, index: number): { drawn: boolean; scan: boolean } {
+  const page = doc.loadPage(index)
+  let drawn = false
+  let scan = false
+  const [x0, y0, x1, y1] = page.getBounds()
+  const image = (picture: mupdf.Image, ctm: mupdf.Matrix): void => {
+    const b = mupdf.Rect.transform([0, 0, 1, 1], ctm)
+    const w = Math.min(b[2]!, x1) - Math.max(b[0]!, x0)
+    const h = Math.min(b[3]!, y1) - Math.max(b[1]!, y0)
+    drawn = true
+    if (w > 0 && h > 0 && w * h >= (x1 - x0) * (y1 - y0) * 0.5) scan = true
+    free(picture)
+  }
+  const device = new mupdf.Device({
+    fillPath: (path, _evenOdd, _ctm, cs, colour) => {
+      // A browser prints a white sheet behind a page: that alone is an empty page.
+      if (rgbOf(cs, Array.from(colour ?? [])).some((v) => v < 0.99)) drawn = true
+      free(path, cs)
+    },
+    strokePath: (path, stroke, _ctm, cs) => {
+      drawn = true
+      free(path, stroke, cs)
+    },
+    fillShade: (shade) => {
+      drawn = true
+      free(shade)
+    },
+    fillImage: image,
+    fillImageMask: (picture, ctm, cs) => {
+      image(picture, ctm)
+      free(cs)
+    }
+  })
+  try {
+    page.run(device, mupdf.Matrix.identity)
+  } finally {
+    device.close()
+    free(device, page)
+  }
+  return { drawn, scan }
 }
 
 /**

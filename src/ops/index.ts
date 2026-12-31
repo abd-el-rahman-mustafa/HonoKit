@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { OpSchema, type Op, type OpInput, type OpName, type OpResult } from '@shared/ops'
 import { compressPdf } from '@engine/compress'
+import { writeInfo } from '@engine/docinfo'
 import { addText, eraseArea, formatAllText, replaceText } from '@engine/edit'
 import { replaceInText } from '@engine/replace'
 import type { StyledSpan } from '@engine/richtext'
@@ -183,10 +184,7 @@ async function run(bytes: Uint8Array, op: Op, password: string | undefined, prog
     case 'metadata': {
       const doc = openPdf(bytes, password)
       try {
-        if (op.title !== undefined) doc.setMetaData('info:Title', op.title)
-        if (op.author !== undefined) doc.setMetaData('info:Author', op.author)
-        if (op.subject !== undefined) doc.setMetaData('info:Subject', op.subject)
-        if (op.keywords !== undefined) doc.setMetaData('info:Keywords', op.keywords)
+        writeInfo(doc, op)
         return { bytes: saveBytes(doc) }
       } finally {
         free(doc)

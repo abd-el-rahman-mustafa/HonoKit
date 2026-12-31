@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { embedFace } from '@engine/fonts'
 import { free, mupdf, openPdf } from '@engine/mupdf'
+import { readScale } from '@engine/ocr/index'
 import { extractLines, extractText, foldString, searchLines } from '@engine/text'
 import { applyOperation } from '@ops/index'
 
@@ -142,5 +143,41 @@ describe('recognise text (OCR)', () => {
     // The real text stays exactly once; only the recognised copy is replaced, never stacked.
     expect(count(r.bytes, 'quarterly')).toBe(count(r2.bytes, 'quarterly'))
     expect(count(r2.bytes, 'quarterly')).toBeGreaterThanOrEqual(1)
+  }, 120_000)
+})
+
+describe('recognise text on a very large page', () => {
+  it('reads ordinary, newspaper and A1 pages at 200 dpi, and holds larger ones to 36 million pixels', () => {
+    for (const [w, h] of [[595, 842], [842, 1191], [1077, 1587], [2154, 1587], [1684, 2384]] as const) expect(readScale(w, h)).toBe(200 / 72)
+    for (const [w, h] of [[4000, 3000], [2384, 3370], [14400, 14400]] as const) {
+      const scale = readScale(w, h)
+      expect(scale).toBeLessThan(200 / 72)
+      expect(w * h * scale * scale).toBeLessThanOrEqual(36_000_001)
+    }
+  })
+
+  it('puts the words where they show on a page saved at a point a pixel', async () => {
+    // The scan above on a page of 3400 × 4811 points: 45 million pixels at 200 dpi.
+    const small = await makeScan()
+    const doc = openPdf(small)
+    const page = doc.loadPage(0)
+    const pix = page.toPixmap(mupdf.Matrix.scale(200 / 72, 200 / 72), mupdf.ColorSpace.DeviceRGB, false, true)
+    const png = pix.asPNG()
+    free(pix, page, doc)
+    const k = 3400 / 595
+    const large = await PDFDocument.create()
+    large.addPage([3400, 842 * k]).drawImage(await large.embedPng(png), { x: 0, y: 0, width: 3400, height: 842 * k })
+    const boxOf = async (bytes: Uint8Array): Promise<number[]> => {
+      const read = openPdf((await applyOperation(bytes, { op: 'ocr' })).bytes)
+      try {
+        return searchLines(extractLines(read, 0), 'amount', 0)[0]!.boxes[0]!
+      } finally {
+        free(read)
+      }
+    }
+    // As on the ordinary page, only larger.
+    const usual = await boxOf(small)
+    const found = await boxOf(new Uint8Array(await large.save()))
+    for (const [i, v] of usual.entries()) expect(Math.abs(found[i]! / k - v)).toBeLessThan(1.5)
   }, 120_000)
 })
