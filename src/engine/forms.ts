@@ -293,6 +293,21 @@ function refuseDynamicXfa(doc: PdfDoc): void {
     throw Object.assign(new PdfError('unsupported', 'This is a dynamic XFA form (Adobe LiveCycle). Its pages can only be shown and filled in Adobe Acrobat or Adobe Reader.'), { key: 'xfa.dynamic' })
 }
 
+/** Gives the button fields that repeat `field`'s name its value too, each widget in the state of that name. */
+function followButton(doc: PdfDoc, field: mupdf.PDFObject): void {
+  const v = field.getInheritable('V')
+  const state = v.isName() ? v.asName() : 'Off'
+  for (const twin of twinsOf(doc, field, 'Btn')) {
+    twin.put('V', doc.newName(state))
+    for (const w of widgetsOf(twin)) {
+      if (numOf(w) !== numOf(twin)) w.delete('V')
+      const ap = w.get('AP')
+      const states = ap.isDictionary() ? ap.get('N') : null
+      w.put('AS', doc.newName(!states?.isDictionary() || states.isStream() || !states.get(state).isNull() ? state : 'Off'))
+    }
+  }
+}
+
 /** `value` for a drop-down or list: the choice's position, or its words. */
 export type FieldValue = { page: number; index: number; value: string | boolean | number }
 
@@ -343,6 +358,7 @@ export async function fillForm(bytes: Uint8Array, values: FieldValue[], password
         const kind = kindOf(w)
         if (kind === 'checkbox' || kind === 'radio') {
           if (isOn(w) !== Boolean(v.value)) w.toggle()
+          followButton(doc, fieldOf(w.getObject()))
         } else if (kind === 'combo' || kind === 'list') {
           const field = fieldOf(w.getObject())
           choose(doc, field, v.value)
