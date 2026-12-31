@@ -58,10 +58,9 @@ export function Viewer({ view }: { view: DocView }) {
 
   // Scroll to a page when asked (thumbnail click, page box); a search match is scrolled into
   // view itself, sideways too when zoomed in, and stays put if it is already showing.
-  useEffect(() => {
-    const target = view.scrollTo
+  const goTo = (target: NonNullable<DocView['scrollTo']>): void => {
     const el = scroller.current
-    if (!target || !el) return
+    if (!el) return
     const spot = spotsAt(scale)[target.page]
     if (target.point && spot) {
       // A destination: its point at the top of the view (and at the side, if it is out of sight).
@@ -72,6 +71,9 @@ export function Viewer({ view }: { view: DocView }) {
       const to = scrollToBox(spot, scale, target.box, { left: el.scrollLeft, top: el.scrollTop, width: el.clientWidth, height: el.clientHeight })
       el.scrollTo({ left: to.left, top: to.top })
     } else el.scrollTo({ top: (tops[target.page] ?? 0) - 8 })
+  }
+  useEffect(() => {
+    if (view.scrollTo) goTo(view.scrollTo)
   }, [view.scrollTo]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The toolbar shows the zoom actually in use, which in the fit modes depends on the window.
@@ -83,7 +85,8 @@ export function Viewer({ view }: { view: DocView }) {
   // When the zoom changes: Ctrl+wheel keeps the point under the pointer where it is (as
   // Acrobat does); other zooms keep the middle of the view, and Fit page
   // shows the current page from its top.
-  // Measuring the window for the first time is no zoom: the document opened partway down its first page.
+  // Measuring the window for the first time is no zoom (a document opened partway down its first page):
+  // the page being read is shown, also when coming back from another view.
   const measured = useRef(false)
   const lastScale = useRef(scale)
   const wheelAnchor = useRef<ZoomAnchor | null>(null)
@@ -92,7 +95,15 @@ export function Viewer({ view }: { view: DocView }) {
   const scrolled = useRef({ left: 0, top: 0 })
   useLayoutEffect(() => {
     const el = scroller.current
-    if (measured.current && lastScale.current !== scale && el) {
+    if (!measured.current) {
+      measured.current = box !== UNMEASURED
+      lastScale.current = scale
+      if (!el || !measured.current) return
+      if (view.scrollTo?.page === view.page) goTo(view.scrollTo)
+      else if (view.page > 0) goTo({ page: view.page, nonce: 0 })
+      return
+    }
+    if (lastScale.current !== scale && el) {
       const old = lastScale.current
       const anchor =
         wheelAnchor.current ??
@@ -105,7 +116,6 @@ export function Viewer({ view }: { view: DocView }) {
       } else el.scrollTop = (tops[view.page] ?? 0) - 8
     }
     lastScale.current = scale
-    measured.current = box !== UNMEASURED
   }, [scale, box]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = (): void => {
