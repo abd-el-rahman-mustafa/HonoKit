@@ -1179,6 +1179,9 @@ const en = {
   'error.saveRefused': '“{name}” could not be saved there. Your changes are kept; choose another place with Save as…',
   'error.internal': 'Something went wrong: {message}',
   engineRestarted: 'The document engine stopped and was restarted. Open documents were closed; unsaved changes are lost.',
+  engineKeptDocs: 'A damaged file stopped the document engine, so it was restarted. Your documents are open as they were.',
+  engineClosedDoc: '“{name}” is damaged and stopped the document engine twice, so it was closed. Your other documents are open as they were.',
+  'error.engineRestarted': 'The document engine was restarted. Please try again.',
 
   // unsaved
   unsavedTitle: 'Unsaved changes',
@@ -2445,6 +2448,9 @@ const ar: Record<Key, string> = {
   'error.saveRefused': 'تعذّر حفظ «{name}» هناك. بقيت تعديلاتك كما هي؛ اختر مكانًا آخر بـ«حفظ باسم…».',
   'error.internal': 'حدث خطأ: {message}',
   engineRestarted: 'توقف محرك المستندات وأُعيد تشغيله. أُغلقت المستندات المفتوحة وفُقدت التغييرات غير المحفوظة.',
+  engineKeptDocs: 'أوقف ملف تالف محرك المستندات فأُعيد تشغيله. مستنداتك مفتوحة كما كانت.',
+  engineClosedDoc: '«{name}» ملف تالف أوقف محرك المستندات مرتين، لذلك أُغلق. مستنداتك الأخرى مفتوحة كما كانت.',
+  'error.engineRestarted': 'أُعيد تشغيل محرك المستندات. يُرجى المحاولة مرة أخرى.',
 
   unsavedTitle: 'تغييرات غير محفوظة',
   unsavedOne: 'في «{name}» تغييرات غير محفوظة. هل تريد إغلاقه على أي حال؟',

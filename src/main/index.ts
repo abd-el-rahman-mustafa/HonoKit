@@ -89,7 +89,7 @@ const send = (channel: string, value: unknown): void => {
 const worker = new WorkerClient(
   resources,
   (p: Progress | null) => send(IPC.progress, p),
-  () => send(IPC.engine, 'restarted')
+  (now) => send(IPC.engine, now)
 )
 const updater = new Updater(
   (s: UpdateState) => {

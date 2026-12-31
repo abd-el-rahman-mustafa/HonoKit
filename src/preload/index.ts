@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC, type PowerApi, type Progress, type UpdateState } from '@shared/ipc'
+import { IPC, type EngineRestart, type PowerApi, type Progress, type UpdateState } from '@shared/ipc'
 import type { OpenRequest } from '@shared/opening'
 
 /**
@@ -141,7 +141,7 @@ const api: PowerApi & { updateState(): Promise<UpdateState> } = {
   onProgress: (listener) => subscribe<Progress | null>(IPC.progress, listener),
   onUpdate: (listener) => subscribe<UpdateState>(IPC.update, listener),
   onOpenFiles: (listener) => subscribe<OpenRequest[]>(IPC.openFiles, listener),
-  onEngineRestarted: (listener) => subscribe<string>(IPC.engine, () => listener())
+  onEngineRestarted: (listener) => subscribe<EngineRestart | null>(IPC.engine, listener)
 }
 
 contextBridge.exposeInMainWorld('api', api)

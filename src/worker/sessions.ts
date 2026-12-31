@@ -58,6 +58,32 @@ interface Version {
 
 let stamps = 0
 
+/** An open document without its MuPDF side: what a new engine needs to go on with it. */
+interface Kept {
+  id: string
+  name: string
+  path: string | null
+  savedStamp: number
+  revision: number
+  trouble: number
+  now: Version
+  undo: Version[]
+  redo: Version[]
+}
+
+/** Every open document, handed from an engine that broke to the one that takes over. */
+export interface Rescue {
+  stamps: number
+  docs: Kept[]
+  /** Names of the documents that broke the engine twice: they are not opened again. */
+  closed: string[]
+}
+
+/** How often a document may break the engine before it is left closed. */
+const MAX_TROUBLE = 2
+/** Undo steps handed over, all documents together: they are copied twice on the way. */
+const RESCUE_HISTORY = 200 * 1024 * 1024
+
 interface Session {
   id: string
   name: string
@@ -78,6 +104,8 @@ interface Session {
    * address, so an address never stands for two different pictures.
    */
   revision: number
+  /** How often work on this document broke the engine. */
+  trouble: number
 }
 
 export class Sessions {
@@ -147,7 +175,8 @@ export class Sessions {
       savedStamp: 0,
       undo: [],
       redo: [],
-      revision: 0
+      revision: 0,
+      trouble: 0
     }
     session.savedStamp = session.stamp
     this.sessions.set(session.id, session)
@@ -163,6 +192,44 @@ export class Sessions {
 
   closeAll(): void {
     for (const id of [...this.sessions.keys()]) this.close(id)
+  }
+
+  /** The open documents as plain data, for a new engine; `culprit` is the one whose work broke this one. */
+  rescue(culprit?: string): Rescue {
+    const out: Rescue = { stamps, docs: [], closed: [] }
+    let room = RESCUE_HISTORY
+    // The steps nearest to now are the last of each list.
+    const nearest = (versions: Version[]): Version[] => {
+      let from = versions.length
+      while (from > 0 && versions[from - 1]!.bytes.length <= room) room -= versions[--from]!.bytes.length
+      return versions.slice(from)
+    }
+    for (const s of this.sessions.values()) {
+      const trouble = s.trouble + (s.id === culprit ? 1 : 0)
+      if (trouble >= MAX_TROUBLE) out.closed.push(s.name)
+      else out.docs.push({ id: s.id, name: s.name, path: s.path, savedStamp: s.savedStamp, revision: s.revision, trouble, now: current(s), undo: nearest(s.undo), redo: nearest(s.redo) })
+    }
+    return out
+  }
+
+  /** Opens again what another engine had open, each under its own id and with its history. */
+  restore(from: Rescue): { docs: DocInfo[]; closed: string[] } {
+    stamps = Math.max(stamps, from.stamps)
+    const docs: DocInfo[] = []
+    const closed = [...from.closed]
+    for (const { now, ...kept } of from.docs) {
+      try {
+        const doc = openPdf(now.bytes, now.password)
+        // A new revision: pictures asked of the old engine and never drawn are asked for again.
+        const s: Session = { ...kept, ...now, revision: kept.revision + 1, doc, hasOpenPassword: needsOpenPassword(doc) }
+        this.sessions.set(s.id, s)
+        docs.push(this.info(s))
+      } catch {
+        this.sessions.delete(kept.id)
+        closed.push(kept.name)
+      }
+    }
+    return { docs, closed }
   }
 
   // --- reading ---------------------------------------------------------------

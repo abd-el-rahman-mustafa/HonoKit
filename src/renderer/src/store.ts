@@ -520,11 +520,27 @@ export async function initialise(): Promise<void> {
     if (dirty.length === 0) void window.api.quit()
     else set({ dialog: { kind: 'unsaved', docIds: dirty, quitting: true } })
   })
-  window.api.onEngineRestarted(() => {
-    // Pictures are read again as they are shown; only the documents are gone.
-    set((s) => ({ docs: {}, order: s.order.filter((id) => s.pictures[id]), active: null, tool: null, busy: null, jobs: {}, progress: null }))
+  window.api.onEngineRestarted((now) => {
+    // Pictures are read again as they are shown; only documents can be gone.
+    const open = new Set(now?.docs.map((d) => d.id))
+    set((s) => {
+      const order = s.order.filter((id) => s.pictures[id] || open.has(id))
+      const stays = s.active !== null && order.includes(s.active)
+      return {
+        docs: Object.fromEntries(Object.entries(s.docs).filter(([id]) => open.has(id))),
+        order,
+        active: stays ? s.active : (now && order[0]) || null,
+        tool: stays ? s.tool : null,
+        busy: null,
+        jobs: {},
+        progress: null
+      }
+    })
+    for (const info of now?.docs ?? []) if (get().docs[info.id]) putDoc(info, false)
     reportUnsaved()
-    toast('error', t('engineRestarted'))
+    if (!now) toast('error', t('engineRestarted'))
+    else if (now.closed.length > 0) toast('error', t('engineClosedDoc', { name: now.closed.join(', ') }))
+    else if (now.docs.length > 0) toast('info', t('engineKeptDocs'))
   })
 }
 

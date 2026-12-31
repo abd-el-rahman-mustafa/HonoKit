@@ -1,13 +1,14 @@
 import { utilityProcess, type UtilityProcess } from 'electron'
 import { join } from 'node:path'
 import { BRAND } from '@shared/brand'
-import type { ApiError, Progress, Result } from '@shared/ipc'
+import type { ApiError, EngineRestart, Progress, Result } from '@shared/ipc'
 
 /**
  * The main process's handle on the worker. Calls are queued in order and answered
- * by id. If the worker dies (a MuPDF crash on a malicious file, say) it is started
- * again and the calls in flight fail with a clear error; the documents it held are
- * gone, and the interface is told so it can close their tabs.
+ * by id. If a file breaks the engine, the worker hands over its open documents and a
+ * new one goes on with them. If the worker dies outright it is started again, but the
+ * documents it held are gone. Either way the calls in flight fail with a clear error,
+ * and the interface is told.
  */
 export class WorkerClient {
   private child: UtilityProcess | null = null
@@ -18,7 +19,8 @@ export class WorkerClient {
   constructor(
     private readonly resources: string,
     private readonly onProgress: (p: Progress | null) => void,
-    private readonly onCrash: () => void
+    /** The documents that are open again, or null when the worker took them with it. */
+    private readonly onRestart: (now: EngineRestart | null) => void
   ) {}
 
   private start(): Promise<void> {
@@ -32,8 +34,10 @@ export class WorkerClient {
         execArgv: ['--expose-gc']
       })
       this.child = child
-      child.on('message', (message: { id?: number; ok?: boolean; value?: unknown; error?: ApiError; progress?: Progress | null; ready?: boolean }) => {
+      child.on('message', (message: { id?: number; ok?: boolean; value?: unknown; error?: ApiError; progress?: Progress | null; ready?: boolean; rescue?: unknown }) => {
+        if (this.child !== child) return
         if (message.ready) return resolve()
+        if (message.rescue) return this.takeOver(message.rescue)
         if ('progress' in message) return this.onProgress(message.progress ?? null)
         if (message.id === undefined) return
         const waiting = this.pending.get(message.id)
@@ -42,16 +46,30 @@ export class WorkerClient {
         waiting.resolve(message.ok ? { ok: true, value: message.value } : { ok: false, error: message.error! })
       })
       child.on('exit', (code) => {
-        this.child = null
-        this.ready = null
-        const lost = [...this.pending.values()]
-        this.pending.clear()
-        for (const p of lost) p.resolve({ ok: false, error: { code: 'internal', message: `The document engine stopped unexpectedly (${code}).` } })
-        this.onProgress(null)
-        if (code !== 0) this.onCrash()
+        if (this.child !== child) return
+        this.drop(`The document engine stopped unexpectedly (${code}).`)
+        if (code !== 0) this.onRestart(null)
       })
     })
     return this.ready
+  }
+
+  /** Lets go of the worker: what was asked of it fails, and the next call starts a new one. */
+  private drop(message: string): void {
+    this.child = null
+    this.ready = null
+    const lost = [...this.pending.values()]
+    this.pending.clear()
+    for (const p of lost) p.resolve({ ok: false, error: { code: 'internal', message, key: 'error.engineRestarted' } })
+    this.onProgress(null)
+  }
+
+  /** The worker's engine is broken: a new worker opens its documents again before anything else is asked of it. */
+  private takeOver(rescue: unknown): void {
+    const old = this.child
+    this.drop('The document engine was restarted.')
+    old?.kill()
+    void this.call<EngineRestart>('restore', rescue).then((r) => r.ok && this.onRestart(r.value))
   }
 
   async call<T>(method: string, ...args: unknown[]): Promise<Result<T>> {

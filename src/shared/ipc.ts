@@ -93,6 +93,12 @@ export interface DocInfo {
   xfa?: 'dynamic' | 'hybrid'
 }
 
+/** After the document engine was restarted: the documents open again as they were, and the names of those left closed. */
+export interface EngineRestart {
+  docs: DocInfo[]
+  closed: string[]
+}
+
 /** A bookmark (outline entry), nested. */
 export interface OutlineItem {
   title: string
@@ -649,8 +655,8 @@ export interface PowerApi {
   onUpdate(listener: (u: UpdateState) => void): () => void
   /** Files the operating system asks us to open (double-click, "Open with", "Edit with HonoKit", a second launch). */
   onOpenFiles(listener: (requests: OpenRequest[]) => void): () => void
-  /** The document engine crashed and was restarted: every open document is gone. */
-  onEngineRestarted(listener: () => void): () => void
+  /** The document engine was restarted; null when it took every open document with it. */
+  onEngineRestarted(listener: (now: EngineRestart | null) => void): () => void
 }
 
 /**
