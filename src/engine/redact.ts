@@ -6,7 +6,7 @@ import { dropXfa, removeFieldsOf } from './forms'
 import { ownFormResources } from './formresources'
 import { dropHiddenCopies } from './hiddencopies'
 import { removeThreads } from './markup'
-import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
+import { dropUsageRights, free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
 import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, typedMarks, UNMAPPED, unreadable, westernDigits, type Glyph, type RunMatch, type TextLine } from './text'
@@ -734,6 +734,7 @@ function xobjectNames(doc: PdfDoc, pages: number[]): Map<number, Set<string>> {
  * every object has its own.
  */
 function rewritten(doc: PdfDoc, password?: string): Uint8Array {
+  dropUsageRights(doc)
   const plain = doc.saveToBuffer('compress')
   let again: PdfDoc | undefined
   let buffer: mupdf.Buffer | undefined

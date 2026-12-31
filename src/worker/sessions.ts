@@ -24,7 +24,7 @@ import { BRAND } from '@shared/brand'
 import { PdfError } from '@engine/errors'
 import { imagesToPdf, pdfToImages } from '@engine/images'
 import { checkSaved, free, isSigned, LOW_RES_PRINT_DPI, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL, type PdfDoc } from '@engine/mupdf'
-import { keepPages, mergePdfs, splitByRanges, blankPdf } from '@engine/pages'
+import { mergePdfs, partOf, splitByRanges, blankPdf } from '@engine/pages'
 import { settlePageTree } from '@engine/pagetree'
 import { pageGeometry, renderPage, whiteMargins, type RenderedPage } from '@engine/render'
 import { extractLines, searchLines, selectText, type Selection, type SelectUnit, type TextLine } from '@engine/text'
@@ -532,7 +532,7 @@ export class Sessions {
   /** The pages as a new document; it keeps the original's protection, as Split's parts do, and opens with the same password. */
   extract(id: string, pages: number[]): DocInfo {
     const s = this.get(id)
-    const bytes = keepPages(s.bytes, pages, s.password)
+    const bytes = partOf(s.bytes, pages, s.password)
     return this.openBytes(`${stem(s.name)} (${pages.length === 1 ? `p${pages[0]! + 1}` : `${pages.length}p`}).pdf`, bytes, s.password)
   }
 

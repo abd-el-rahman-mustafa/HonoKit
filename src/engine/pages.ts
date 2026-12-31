@@ -1,7 +1,7 @@
 import { PdfError } from './errors'
 import { keepFieldDefaults } from './formfonts'
 import { beforeRemoving, letGo } from './gonepages'
-import { free, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
+import { free, isSigned, mupdf, newPdf, openPdf, rightsOf, saveBytes, type PdfDoc } from './mupdf'
 import { openForPages, settlePageTree } from './pagetree'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
 import { clone, compacted } from './sharing'
@@ -1052,6 +1052,44 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
 }
 
 /**
+ * Some pages as a document of their own (Extract, Split). A signed file is only ever appended to, so
+ * a part of one carried every other page along, for anyone to read back. Its signature covers the
+ * whole file and cannot hold for a part: it is taken off, its look on the page stays, and the part
+ * is written anew (docs/decisions.md §159).
+ */
+export function partOf(bytes: Uint8Array, pages: number[], password?: string): Uint8Array {
+  return compacted(keepPages(withoutSignatures(bytes, password), pages, password), password)
+}
+
+function withoutSignatures(bytes: Uint8Array, password?: string): Uint8Array {
+  const doc = openPdf(bytes, password)
+  try {
+    if (!isSigned(doc)) return bytes
+    const root = doc.getTrailer().get('Root')
+    const form = root.get('AcroForm')
+    const seen = new Set<number>()
+    const clear = (list: mupdf.PDFObject, depth: number): void => {
+      if (!list.isArray() || depth > 32) return
+      for (let i = 0; i < list.length; i++) {
+        const field = list.get(i)
+        if (!field.isDictionary() || (field.isIndirect() && seen.has(field.asIndirect()))) continue
+        if (field.isIndirect()) seen.add(field.asIndirect())
+        const type = field.getInheritable('FT')
+        if (type.isName() && type.asName() === 'Sig') field.delete('V')
+        clear(field.get('Kids'), depth + 1)
+      }
+    }
+    clear(form.get('Fields'), 0)
+    form.delete('SigFlags')
+    // The certification, and what was kept to check the signatures with.
+    for (const key of ['Perms', 'DSS']) root.delete(key)
+    return saveBytes(doc)
+  } finally {
+    free(doc)
+  }
+}
+
+/**
  * Splits into one document per range; a range is an inclusive [from, to] pair of zero-based pages.
  * The parts are written to disk as they are, so each is saved without the pages it does not have.
  */
@@ -1059,7 +1097,7 @@ export function splitByRanges(bytes: Uint8Array, ranges: Array<[number, number]>
   const total = pageCount(bytes, password)
   return ranges.map(([from, to]) => {
     if (from < 0 || to >= total || from > to) throw new PdfError('bad-arguments', `Range ${from + 1}–${to + 1} is not valid (the document has ${total} pages).`)
-    return compacted(keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password), password)
+    return partOf(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password)
   })
 }
 

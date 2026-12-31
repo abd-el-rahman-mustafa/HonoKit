@@ -166,7 +166,7 @@ export function isSigned(doc: PdfDoc): boolean {
  * again, Reader says the document has been changed and refuses the features, where without it the
  * form simply opens. A certification (/DocMDP) is the author's and stays (docs/decisions.md §159).
  */
-function dropUsageRights(doc: PdfDoc): void {
+export function dropUsageRights(doc: PdfDoc): void {
   const root = doc.getTrailer().get('Root')
   const perms = root.isDictionary() ? root.get('Perms') : null
   if (!perms?.isDictionary()) return
