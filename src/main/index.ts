@@ -13,8 +13,9 @@ import { addRecent, forgetRecent, getSettings, MAX_SIGNATURES, PlaceSchema, Sign
 import { detectedPlaces, exists, listFolder } from './places'
 import { forgetUnwrittenFolder, pickOpen, pickSave } from './opendialog'
 import { carryOverPreviousData } from './previous'
-import { CONVERTIBLE, fileToPdf, officeApps, type Method } from './create'
+import { CONVERTIBLE, fileToPdf, officeApps } from './create'
 import { decodeText } from './createhtml'
+import { createMany } from './createmany'
 import { cleanShareFolder, copyFileToClipboard, emailWithAttachment, ensureShareFolder, mailApp, showShareSheet } from './share'
 import { runSmoke, smokeFolder } from './smoke'
 import { addPersonalWord, spellerFor } from './spell'
@@ -411,30 +412,12 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
       .min(1)
       .max(200)
       .parse(paths)
-    const docs: DocInfo[] = []
-    const methods: Method[] = []
-    // What our own converters could not draw faithfully, said once.
-    const notes = new Set<string>()
-    for (const file of files) {
-      let made: Awaited<ReturnType<typeof fileToPdf>>
-      try {
-        made = await fileToPdf(file)
-      } catch (error) {
-        return { ok: false, error: { code: 'unsupported', message: `${basename(file)}: ${(error as Error).message}` } }
-      }
-      methods.push(made.method)
-      for (const n of made.notes ?? []) notes.add(n)
-      const doc = await worker.call<DocInfo>('openNew', `${basename(file, extname(file))}.pdf`, made.bytes)
-      if (!doc.ok) return doc
-      docs.push(doc.value)
-    }
-    if (combine && docs.length > 1) {
-      const merged = await worker.call<DocInfo>('merge', docs.map((d) => ({ docId: d.id })), 'Combined.pdf')
-      for (const d of docs) await worker.call('close', d.id)
-      if (!merged.ok) return merged
-      return { ok: true, value: { docs: [merged.value], methods, notes: [...notes] } }
-    }
-    return { ok: true, value: { docs, methods, notes: [...notes] } }
+    return createMany(files, !!combine, {
+      convert: (path) => fileToPdf(path),
+      open: (name, bytes) => worker.call<DocInfo>('openNew', name, bytes),
+      merge: (docs) => worker.call<DocInfo>('merge', docs.map((d) => ({ docId: d.id })), 'Combined.pdf'),
+      close: (doc) => worker.call('close', doc.id)
+    })
   },
   officeApps: () => officeApps(),
   pickConvertible: async (kind) => {

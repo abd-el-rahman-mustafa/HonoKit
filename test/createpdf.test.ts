@@ -1,9 +1,11 @@
+import type { DocInfo } from '@shared/ipc'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ExcelJS from 'exceljs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { csvRows, decodeText, textToHtml, xlsxToHtml } from '../src/main/createhtml'
+import { createMany, type Steps } from '../src/main/createmany'
 import { formatNumber } from '../src/main/numberformat'
 
 /** Create PDF without Office: what the sheet or text file shows is what is printed (docs/decisions.md §160). */
@@ -138,5 +140,35 @@ describe('CSV and text to PDF', () => {
       writeFileSync(join(folder, name), old)
       expect(await textToHtml(join(folder, name))).toContain('مرحبا')
     }
+  })
+})
+
+describe('several files at once', () => {
+  const closed: string[] = []
+  const steps = (bad: string[], refused: string[] = [], merges = true): Steps => ({
+    convert: async (path) => {
+      if (bad.some((b) => path.endsWith(b))) throw new Error('damaged')
+      return { bytes: new Uint8Array(), method: 'built-in', notes: ['note'] }
+    },
+    open: async (name) => (refused.includes(name) ? { ok: false, error: { code: 'corrupt', message: 'not a PDF' } } : { ok: true, value: { id: name, name } as DocInfo }),
+    merge: async () => (merges ? { ok: true, value: { id: 'all', name: 'Combined.pdf' } as DocInfo } : { ok: false, error: { code: 'corrupt', message: 'no' } }),
+    close: async (doc) => closed.push(doc.id)
+  })
+  const run = async (files: string[], combine: boolean, s: Steps): Promise<{ docs: string[]; failed: string[] } | string> => {
+    const r = await createMany(files, combine, s)
+    return r.ok ? { docs: r.value.docs.map((d) => d.name), failed: r.value.failed.map((f) => `${f.name}: ${f.reason}`) } : r.error.message
+  }
+
+  it('keeps the ones made and names those that failed', async () => {
+    expect(await run(['a.docx', 'b.xlsx', 'c.txt', 'd.csv'], false, steps(['b.xlsx'], ['c.pdf']))).toEqual({ docs: ['a.pdf', 'd.pdf'], failed: ['b.xlsx: damaged', 'c.txt: not a PDF'] })
+    expect(await run(['a.docx', 'b.xlsx', 'c.txt'], true, steps(['b.xlsx']))).toEqual({ docs: ['Combined.pdf'], failed: ['b.xlsx: damaged'] })
+    expect(closed).toEqual(['a.pdf', 'c.pdf'])
+  })
+
+  it('leaves them apart when they cannot be joined, and is an error only when none was made', async () => {
+    closed.length = 0
+    expect(await run(['a.docx', 'c.txt'], true, steps([], [], false))).toEqual({ docs: ['a.pdf', 'c.pdf'], failed: [] })
+    expect(closed).toEqual([])
+    expect(await run(['b.xlsx'], false, steps(['b.xlsx']))).toBe('b.xlsx: damaged')
   })
 })
