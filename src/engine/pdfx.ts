@@ -36,7 +36,7 @@ const XMP_PDFUA = 'http://www.aiim.org/pdfua/ns/id/'
  * leave it undeclared still use it). The identification is the namespace, not the prefix: a file
  * may write `ida:part` for PDF/A.
  */
-function prefixesFor(xmp: string, uri: string, usual: string): string[] {
+export function prefixesFor(xmp: string, uri: string, usual: string): string[] {
   const out = new Set([usual])
   for (const m of xmp.slice(0, 1_000_000).matchAll(/xmlns:([A-Za-z_][A-Za-z0-9_-]{0,40})\s*=\s*["']([^"']{0,200})["']/g)) if (m[2]!.trim() === uri) out.add(m[1]!)
   return [...out]
@@ -126,7 +126,7 @@ export function readPrintStandard(doc: PdfDoc): PrintStandard | null {
 /** Characters XML 1.0 does not allow (C0 controls but tab, LF and CR; U+FFFE/U+FFFF; lone surrogates). A title read from Info may hold them; one makes the whole packet unreadable. */
 const NOT_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 
-const escapeXml = (s: string): string => s.replace(NOT_XML, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+export const escapeXml = (s: string): string => s.replace(NOT_XML, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** A new XMP packet that claims PDF/X (and nothing else) for a combined document. */
 export function pdfxPacket(p: PrintStandard): string {

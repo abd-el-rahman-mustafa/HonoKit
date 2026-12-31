@@ -6,6 +6,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { freeName } from './freename'
 import { saveRefusal, writeStaged } from './staging'
 import { diffWords, pdfWords, picturePages, textWords } from '@engine/compare'
+import { readInfo } from '@engine/docinfo'
 import { exportOffice, type OfficeFormat } from '@engine/office'
 import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@engine/docfonts'
 import { detectFormFields, formFields, xfaKind, type FormField, type NewField } from '@engine/forms'
@@ -187,12 +188,7 @@ export class Sessions {
       rights: { encrypted: r.encrypted, full: r.full, edit: r.edit, assemble: r.assemble, copy: r.copy, print: r.print },
       hasOpenPassword: s.hasOpenPassword,
       bytes: s.bytes.length,
-      meta: {
-        title: s.doc.getMetaData('info:Title') ?? '',
-        author: s.doc.getMetaData('info:Author') ?? '',
-        subject: s.doc.getMetaData('info:Subject') ?? '',
-        keywords: s.doc.getMetaData('info:Keywords') ?? ''
-      },
+      meta: readInfo(s.doc),
       ...((x) => (x ? { xfa: x } : {}))(xfaKind(s.doc))
     }
   }
