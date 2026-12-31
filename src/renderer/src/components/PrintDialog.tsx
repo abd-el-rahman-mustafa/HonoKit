@@ -89,7 +89,7 @@ const LAST_PAPER = 'hono.lastPaper'
  * One printed sheet, drawn as it will come out: the paper, and each page placed and sized as the
  * job places it (same rules as the job: @shared/printlayout).
  */
-function SheetPreview({ view, pages, options, sheet }: { view: DocView; pages: number[]; options: Pick<PrintOptions, 'fit' | 'scale' | 'perSheet' | 'orientation' | 'grayscale' | 'paper'>; sheet: number }) {
+function SheetPreview({ view, pages, options, sheet }: { view: DocView; pages: number[]; options: Pick<PrintOptions, 'fit' | 'scale' | 'perSheet' | 'rtl' | 'orientation' | 'grayscale' | 'paper'>; sheet: number }) {
   const sizes = pages.map((p) => [view.info.pages[p]!.width, view.info.pages[p]!.height] as [number, number])
   const landscape = sheetLandscape(sizes, options.orientation, options.perSheet)
   const paper = PAPER[options.paper]
@@ -103,7 +103,7 @@ function SheetPreview({ view, pages, options, sheet }: { view: DocView; pages: n
   const list = sheets(pages.length, options.perSheet)[sheet] ?? []
   return (
     <div className="relative bg-white shadow-md ring-1 ring-line" style={{ width: pw * k, height: ph * k }} data-sheet-preview="">
-      <div className="absolute inset-0 grid" style={{ padding: pad * k, gap: gap * k, gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}>
+      <div className="absolute inset-0 grid" dir={options.rtl ? 'rtl' : 'ltr'} style={{ padding: pad * k, gap: gap * k, gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}>
         {list.map((i) => {
           const [w, h] = sizes[i]!
           const fit = Math.min(cellW / w, cellH / h)
@@ -127,6 +127,7 @@ function SheetPreview({ view, pages, options, sheet }: { view: DocView; pages: n
 export function PrintDialog({ docId, pages: preset }: { docId: string; pages?: number[] }) {
   const t = useT()
   const view = useStore((s) => s.docs[docId])
+  const rtl = useStore((s) => s.settings?.language === 'ar')
   const start = initialScope(view, preset, 'all')
   const [printers, setPrinters] = useState<PrinterInfo[] | null>(null)
   const [printer, setPrinter] = useState('')
@@ -184,7 +185,7 @@ export function PrintDialog({ docId, pages: preset }: { docId: string; pages?: n
     setDialog(null)
     const sizes = pages.map((p) => [view.info.pages[p]!.width, view.info.pages[p]!.height] as [number, number])
     const name = printers?.find((p) => p.name === printer)?.displayName ?? printer
-    const done = await runBusy(t('print.printing'), () => window.api.printDoc(view.info.id, { printer, copies, pages, fit, scale, perSheet, orientation, grayscale, duplex, annotations, paper, system }, sizes))
+    const done = await runBusy(t('print.printing'), () => window.api.printDoc(view.info.id, { printer, copies, pages, fit, scale, perSheet, rtl, orientation, grayscale, duplex, annotations, paper, system }, sizes))
     // false: cancelled in Windows' dialog.
     if (done === true) toast('success', pages.length === 1 ? t('print.sentOne', { printer: name }) : t('print.sent', { count: pages.length, printer: name }))
   }
@@ -318,7 +319,7 @@ export function PrintDialog({ docId, pages: preset }: { docId: string; pages?: n
           </Group>
         </div>
         <div className="flex w-[244px] shrink-0 flex-col items-center gap-2.5 rounded-xl bg-surface-2 p-3">
-          <div className="flex h-[284px] w-full items-center justify-center">{pages ? <SheetPreview view={view} pages={pages} options={{ fit, scale, perSheet, orientation, grayscale, paper }} sheet={sheet} /> : <span className="text-[12px] text-faint">—</span>}</div>
+          <div className="flex h-[284px] w-full items-center justify-center">{pages ? <SheetPreview view={view} pages={pages} options={{ fit, scale, perSheet, rtl, orientation, grayscale, paper }} sheet={sheet} /> : <span className="text-[12px] text-faint">—</span>}</div>
           <div className="flex w-full items-center justify-between gap-1">
             <IconButton label={t('print.prevSheet')} disabled={sheet <= 0} onClick={() => setSheet(sheet - 1)}>
               <ChevronLeft size={16} className="rtl:rotate-180" />

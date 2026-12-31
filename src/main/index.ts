@@ -600,6 +600,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
         fit: z.enum(['fit', 'shrink', 'actual', 'custom']),
         scale: z.number().min(10).max(400),
         perSheet: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(6)]),
+        rtl: z.boolean(),
         annotations: z.boolean(),
         paper: z.enum(['default', 'A4', 'Letter', 'Legal', 'A3', 'A5', 'Tabloid']),
         system: z.boolean(),

@@ -50,6 +50,8 @@ export interface PrintOptions {
   scale: number
   /** Pages on each sheet. */
   perSheet: 1 | 2 | 4 | 6
+  /** Several pages on a sheet run from right to left, as the Arabic interface shows them. */
+  rtl: boolean
   orientation: 'auto' | 'portrait' | 'landscape'
   grayscale: boolean
   duplex: 'simplex' | 'longEdge' | 'shortEdge'
