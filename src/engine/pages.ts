@@ -2,6 +2,7 @@ import { PdfError } from './errors'
 import { keepFieldDefaults } from './formfonts'
 import { beforeRemoving, letGo } from './gonepages'
 import { free, mupdf, newPdf, openPdf, rightsOf, SAVE_FINAL, saveBytes, type PdfDoc } from './mupdf'
+import { openForPages, settlePageTree } from './pagetree'
 import { carryPrintStandard, readPrintStandard, withdrawClaims, type PrintStandard } from './pdfx'
 
 /**
@@ -17,7 +18,7 @@ function assertPages(doc: PdfDoc, pages: number[]): void {
 }
 
 export function pageCount(bytes: Uint8Array, password?: string): number {
-  const doc = openPdf(bytes, password)
+  const doc = openForPages(bytes, password)
   try {
     return doc.countPages()
   } finally {
@@ -63,7 +64,7 @@ export function deletePages(bytes: Uint8Array, pages: number[], password?: strin
  * edits, `options` stays the quick save, which keeps what nothing leads to.
  */
 export function keepPages(bytes: Uint8Array, pages: number[], password?: string, options?: string): Uint8Array {
-  const doc = openPdf(bytes, password)
+  const doc = openForPages(bytes, password)
   try {
     assertPages(doc, pages)
     const root = doc.getTrailer().get('Root')
@@ -641,6 +642,7 @@ export function insertPdfPages(bytes: Uint8Array, at: number, other: Uint8Array,
     const total = doc.countPages()
     if (at < 0 || at > total) throw new PdfError('bad-arguments', `Cannot insert at page ${at + 1}.`)
     assertCanTakePages(donor)
+    settlePageTree(donor)
     const list = pages ?? Array.from({ length: donor.countPages() }, (_, i) => i)
     assertPages(donor, list)
     importPages(doc, donor, list, at)
@@ -1005,6 +1007,7 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
         const src = openPdf(input.bytes, input.password)
         try {
           assertCanTakePages(src)
+          settlePageTree(src)
           importPages(out, src, Array.from({ length: src.countPages() }, (_, p) => p), out.countPages())
           carryAttachments(out, src)
           if (i === 0) copyMetadata(src, out)
@@ -1031,9 +1034,7 @@ export function mergePdfs(inputs: Array<{ bytes: Uint8Array; password?: string }
  * The parts are written to disk as they are, so each is saved without the pages it does not have.
  */
 export function splitByRanges(bytes: Uint8Array, ranges: Array<[number, number]>, password?: string): Uint8Array[] {
-  const src = openPdf(bytes, password)
-  const total = src.countPages()
-  free(src)
+  const total = pageCount(bytes, password)
   return ranges.map(([from, to]) => {
     if (from < 0 || to >= total || from > to) throw new PdfError('bad-arguments', `Range ${from + 1}–${to + 1} is not valid (the document has ${total} pages).`)
     return keepPages(bytes, Array.from({ length: to - from + 1 }, (_, i) => from + i), password, SAVE_FINAL)

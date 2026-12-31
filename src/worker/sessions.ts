@@ -22,8 +22,9 @@ import type { OpInput } from '@shared/ops'
 import { BRAND } from '@shared/brand'
 import { PdfError } from '@engine/errors'
 import { imagesToPdf, pdfToImages } from '@engine/images'
-import { checkSaved, free, LOW_RES_PRINT_DPI, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL, type PdfDoc } from '@engine/mupdf'
+import { checkSaved, free, isSigned, LOW_RES_PRINT_DPI, needsOpenPassword, openPdf, rightsOf, saveBytes, SAVE_FINAL, type PdfDoc } from '@engine/mupdf'
 import { keepPages, mergePdfs, splitByRanges, blankPdf } from '@engine/pages'
+import { settlePageTree } from '@engine/pagetree'
 import { pageGeometry, renderPage, whiteMargins, type RenderedPage } from '@engine/render'
 import { extractLines, searchLines, selectText, type Selection, type SelectUnit, type TextLine } from '@engine/text'
 import { applyOperation, assertCanCopy, type OpContext } from '@ops/index'
@@ -134,7 +135,23 @@ export class Sessions {
   }
 
   private create(name: string, path: string | null, bytes: Uint8Array, password?: string): Session {
-    const doc = openPdf(bytes, password)
+    let doc = openPdf(bytes, password)
+    // A file that says it has fewer pages than it holds opens with all of them (§159); one that is
+    // signed, or whose pages cannot be counted, stays as it is.
+    let settled = false
+    try {
+      settled = !isSigned(doc) && settlePageTree(doc)
+    } catch {
+      /* changing its pages says so */
+    }
+    if (settled) {
+      try {
+        bytes = saveBytes(doc)
+      } finally {
+        free(doc)
+      }
+      doc = openPdf(bytes, password)
+    }
     const session: Session = {
       id: randomUUID(),
       name,
