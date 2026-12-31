@@ -14,6 +14,7 @@ import { detectedPlaces, exists, listFolder } from './places'
 import { forgetUnwrittenFolder, pickOpen, pickSave } from './opendialog'
 import { carryOverPreviousData } from './previous'
 import { CONVERTIBLE, fileToPdf, officeApps, type Method } from './create'
+import { decodeText } from './createhtml'
 import { cleanShareFolder, copyFileToClipboard, emailWithAttachment, ensureShareFolder, mailApp, showShareSheet } from './share'
 import { runSmoke, smokeFolder } from './smoke'
 import { addPersonalWord, spellerFor } from './spell'
@@ -568,7 +569,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     const file = r.canceled ? undefined : r.filePaths[0]
     if (!file) return null
     if (statSync(file).size > 20 * 1024 * 1024) return null
-    return { name: basename(file), text: await readFile(file, 'utf8') }
+    return { name: basename(file), text: decodeText(new Uint8Array(await readFile(file))) }
   },
   newBlank: (width, height, count, name) =>
     worker.call('newBlank', z.number().min(72).max(14400).parse(width), z.number().min(72).max(14400).parse(height), z.number().int().min(1).max(500).parse(count), z.string().min(1).max(200).parse(name)),
