@@ -8,9 +8,10 @@ import { free, isSigned, mupdf, openPdf, saveBytes, type PdfDoc } from './mupdf'
 import { drawLine, FontSet, measureLine, pageFrame, placeOverlay } from './stamp'
 import { pagePictures } from './pictures'
 import { countLetters, extractLines, foldQuery, HAS_TEXT, matchRun, matchUnits, runBoxes, textRuns, UNMAPPED, unreadable, westernDigits, type RunMatch, type TextLine } from './text'
-import { drawnResources, dropThumbnails, unlinkRemoved } from './redactresources'
+import { drawnResources, dropThumbnails, dropUnused, unlinkRemoved } from './redactresources'
 import { clearReplacementText } from './replacementtext'
 import { lettersNear, type Letter } from './letters'
+import { cutClips } from './redactclips'
 import { centreInside, fittedMarks, mustGo, partlyMarked, removeMarkedText } from './redacttext'
 import { dropRemovedAnnotRefs } from './structtext'
 
@@ -710,6 +711,9 @@ export async function applyRedactions(bytes: Uint8Array, options: RedactOptions,
       } finally {
         free(page)
       }
+      // Letters drawn as a clip are left by that, for anyone to trace (§157).
+      cutClips(doc, p, boxes)
+      dropUnused(doc, p)
     }
     // A reply to a mark goes with the mark (§102): left behind, its /IRT would keep the mark
     // dictionary — the area it covered, and who marked it — in the saved file.
