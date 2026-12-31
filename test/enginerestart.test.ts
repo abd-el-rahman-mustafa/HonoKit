@@ -74,6 +74,10 @@ it('knows a broken engine from a file that merely fails', async () => {
   const { sessions, a } = await twoOpen()
   expect(() => sessions.openBytes('bad.pdf', new Uint8Array([1, 2, 3]))).toThrow()
   expect(engineBroken()).toBe(false)
+  // Some fifteen deep is ordinary work, and leaves it well.
+  const some = sessions.openBytes('some.pdf', await nested(15))
+  sessions.pageText(some.id, 0)
+  expect(engineBroken()).toBe(false)
   const deep = sessions.openBytes('deep.pdf', await nested(80))
   expect(() => sessions.pageText(deep.id, 0)).toThrow()
   expect(engineBroken()).toBe(true)

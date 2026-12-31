@@ -131,28 +131,26 @@ const collectSoon = (): void => {
   collect = setTimeout(() => {
     collect = null
     gc()
-    checkEngine()
   }, 200)
 }
 
 /**
  * One file can leave MuPDF broken for every other (engine/health.ts). Then this worker hands its
  * open documents, unsaved changes and undo steps to a new one and does nothing more. Looked at
- * after a request that failed, and once it goes quiet (some failures are only logged).
+ * after every request, about a millisecond: a file can break MuPDF while it seems to read well, and
+ * the next one then hangs.
  */
 let handedOver = false
-let lastDoc: string | undefined
-function checkEngine(): void {
+function checkEngine(doc?: string): void {
   if (handedOver || !engineBroken()) return
   handedOver = true
-  port.postMessage({ rescue: sessions.rescue(lastDoc) })
+  port.postMessage({ rescue: sessions.rescue(doc) })
 }
 
 port.on('message', async (event: { data: Call }) => {
   if (handedOver) return
   const { id, method, args } = event.data
   const doc = typeof args[0] === 'string' ? args[0] : undefined
-  lastDoc = doc
   try {
     const fn = methods[method]
     if (!fn) throw new PdfError('bad-arguments', `Unknown method ${method}`)
@@ -162,10 +160,9 @@ port.on('message', async (event: { data: Call }) => {
     const sent = apiError(error)
     if (sent.code === 'internal') console.error(`worker: ${method} failed`, error)
     port.postMessage({ id, ok: false, error: sent })
-    lastDoc = doc
-    checkEngine()
   } finally {
     if (method === 'apply' || method === 'exportOffice' || method === 'exportImages' || method === 'runBatch' || method === 'imageRun') port.postMessage({ progress: null })
+    checkEngine(doc)
     collectSoon()
   }
 })
