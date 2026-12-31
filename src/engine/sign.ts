@@ -4,7 +4,7 @@ import forge from 'node-forge'
 import { PDFDocument, rgb } from 'pdf-lib'
 import { detectDirection } from './bidi'
 import { PdfError } from './errors'
-import { free, openPdf, type PdfDoc } from './mupdf'
+import { appended, cannotAppend, free, isSigned, openPdf, type PdfDoc } from './mupdf'
 import { contentOf, drawLine, FontSet, measureLine } from './stamp'
 import { isIdentity, shownTurn, turnMatrix } from './upright'
 
@@ -393,6 +393,9 @@ export async function signWithCertificate(bytes: Uint8Array, request: CertSignRe
   let saved: Buffer
   try {
     if (request.page < 0 || request.page >= doc.countPages()) throw new PdfError('bad-arguments', 'No such page.')
+    // Bytes before the header stay when an earlier signature covers them; a first one leaves them out.
+    const signed = isSigned(doc)
+    if (signed && !doc.canBeSavedIncrementally()) throw cannotAppend()
     if (!doc.canBeSavedIncrementally()) throw new PdfError('corrupt', 'This file was repaired when it opened, so it cannot be signed as it is. Save it first, open the saved copy, and sign that.')
     // Page coordinates → PDF space for /Rect.
     const page = doc.loadPage(request.page) as import('mupdf').PDFPage
@@ -405,9 +408,7 @@ export async function signWithCertificate(bytes: Uint8Array, request: CertSignRe
     const p1 = toPdf(request.box[2], request.box[1])
     const rect: Box = [Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.max(p0[0], p1[0]), Math.max(p0[1], p1[1])]
     addSignatureField(doc, request.page, rect, appearance, { width, height }, meta, turn)
-    const buffer = doc.saveToBuffer('incremental')
-    saved = Buffer.from(buffer.asUint8Array())
-    free(buffer)
+    saved = Buffer.from(appended(doc, signed))
   } finally {
     free(doc)
   }

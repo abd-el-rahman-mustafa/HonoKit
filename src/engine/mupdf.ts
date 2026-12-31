@@ -46,6 +46,18 @@ function fixObjectReferences(): void {
 fixObjectReferences()
 
 /**
+ * How many bytes stand before the header (a mail or web header, a blank line). Readers look for it
+ * in the first 1024 and count every place in the file from there.
+ */
+function headerAt(bytes: Uint8Array): number {
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.length, 1024 + 5))
+  return Math.max(0, head.indexOf('%PDF-', 0, 'latin1'))
+}
+
+/** What stood before a document's header: MuPDF is given the file without it. */
+const leadOf = new WeakMap<PdfDoc, Uint8Array>()
+
+/**
  * Opens PDF bytes. Throws a `PdfError` a person can act on.
  *
  * `password` is either password. A file that opens without one may still carry a
@@ -54,13 +66,16 @@ fixObjectReferences()
  */
 export function openPdf(bytes: Uint8Array, password?: string): PdfDoc {
   let doc: mupdf.Document
+  // What MuPDF appends counts places from the first byte it was given, so it is given the header first.
+  const start = headerAt(bytes)
   try {
-    doc = mupdf.Document.openDocument(bytes, 'application/pdf')
+    doc = mupdf.Document.openDocument(start > 0 ? bytes.subarray(start) : bytes, 'application/pdf')
   } catch (error) {
     throw new PdfError('corrupt', `This file could not be opened as a PDF: ${(error as Error).message}`)
   }
   const pdf = doc.asPDF()
   if (!pdf) throw new PdfError('not-pdf', 'This is not a PDF document.')
+  if (start > 0) leadOf.set(pdf, bytes.slice(0, start))
   const given = password !== undefined && password !== ''
   // Asked once, before authenticating: MuPDF answers needsPassword() by trying the empty
   // password, which silently drops rights already granted by a permissions password.
@@ -169,8 +184,10 @@ export function saveBytes(doc: PdfDoc, options: string = SAVE_SNAPSHOT): Uint8Ar
   // A signed file is only ever appended to (decisions §53): rewriting it — compressing, renumbering,
   // object streams — changes the signed bytes and every signature in it becomes invalid.
   const incremental = isSigned(doc) && doc.canBeSavedIncrementally()
-  if (!incremental) dropUsageRights(doc)
-  const buffer = doc.saveToBuffer(incremental ? 'incremental' : options)
+  if (incremental) return appended(doc)
+  if (isSigned(doc) && leadOf.has(doc)) throw cannotAppend()
+  dropUsageRights(doc)
+  const buffer = doc.saveToBuffer(options)
   // asUint8Array is a view into WASM memory; copy it, then free the buffer now. Left to the
   // garbage collector, a whole file's worth of WASM memory stays taken per save, and a long
   // session of edits on a newspaper runs MuPDF out of memory ("malloc failed").
@@ -179,6 +196,30 @@ export function saveBytes(doc: PdfDoc, options: string = SAVE_SNAPSHOT): Uint8Ar
   } finally {
     free(buffer)
   }
+}
+
+/**
+ * A document with its changes added at the end, every byte it came with untouched: those a signature
+ * covers include the ones before the header, which a file not signed yet is better without.
+ */
+export function appended(doc: PdfDoc, signed = true): Uint8Array {
+  const buffer = doc.saveToBuffer('incremental')
+  try {
+    const lead = signed ? leadOf.get(doc) : undefined
+    const body = buffer.asUint8Array()
+    if (!lead) return new Uint8Array(body)
+    const out = new Uint8Array(lead.length + body.length)
+    out.set(lead)
+    out.set(body, lead.length)
+    return out
+  } finally {
+    free(buffer)
+  }
+}
+
+/** A signed file whose places do not fit the bytes before its header had to be repaired to open: adding to it is not possible. */
+export function cannotAppend(): PdfError {
+  return Object.assign(new PdfError('signed', 'This signed file cannot be changed or saved again: because of how it is written, its signatures would become invalid.'), { key: 'error.signedRepaired' })
 }
 
 /**
