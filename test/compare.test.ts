@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { PDFDocument, StandardFonts } from 'pdf-lib'
-import { diffWords, pdfWords, textWords, type CompareOptions } from '@engine/compare'
-import { free, openPdf } from '@engine/mupdf'
+import { PDFDocument, rgb, StandardFonts } from 'pdf-lib'
+import sharp from 'sharp'
+import type { CompareSide } from '@shared/ipc'
+import { comparisonVerdict } from '@shared/comparison'
+import { diffWords, pdfWords, picturePages, textWords, type CompareOptions } from '@engine/compare'
+import { free, openPdf, type PdfDoc } from '@engine/mupdf'
 
 const OPTIONS: CompareOptions = { ignoreMarks: true, ignorePunctuation: false, sameDigits: true }
 
@@ -67,5 +70,45 @@ describe('compare reading order', () => {
     } finally {
       free(doc)
     }
+  })
+})
+
+describe('pages that are pictures (§160)', () => {
+  const size: [number, number] = [400, 300]
+  /** One page per entry: a square drawn at `square`, a scan over the whole page, some text, or nothing. */
+  async function pages(...list: Array<{ sheet?: boolean; square?: number; scan?: string; text?: string }>): Promise<PdfDoc> {
+    const pdf = await PDFDocument.create()
+    const font = await pdf.embedFont(StandardFonts.Helvetica)
+    for (const { sheet, square, scan, text } of list) {
+      const page = pdf.addPage(size)
+      if (sheet) page.drawRectangle({ x: 0, y: 0, width: size[0], height: size[1], color: rgb(1, 1, 1) })
+      if (square !== undefined) page.drawRectangle({ x: square, y: 100, width: 60, height: 60, color: rgb(0, 0, 0) })
+      if (scan) page.drawImage(await pdf.embedPng(await sharp({ create: { width: 40, height: 30, channels: 3, background: scan } }).png().toBuffer()), { x: 0, y: 0, width: size[0], height: size[1] })
+      if (text) page.drawText(text, { x: 40, y: 250, size: 12, font })
+    }
+    return openPdf(new Uint8Array(await pdf.save()))
+  }
+  const pictured = async (...list: Parameters<typeof pages>): Promise<number[]> => {
+    const doc = await pages(...list)
+    try {
+      return picturePages(doc)
+    } finally {
+      free(doc)
+    }
+  }
+
+  it('are found: a scan, one with a page number on it, and drawings; not text or an empty page', async () => {
+    expect(await pictured({ scan: '#d0d0d0' }, { scan: '#eeeeee', text: '- 2 -' }, { square: 50 })).toEqual([0, 1, 2])
+    expect(await pictured({ text: 'Short title' }, {}, { sheet: true }, { square: 50, text: 'Chapter 1' }, { scan: '#ffffff', text: 'A page of a searchable scan with enough words on it' })).toEqual([])
+  })
+
+  it('are never called the same', async () => {
+    const side = (words: string, pictures?: number[]): CompareSide => ({ kind: 'pdf', name: 'x', words: textWords(words), ...(pictures ? { pictures } : {}) })
+    const verdict = (a: CompareSide, b: CompareSide): string => comparisonVerdict({ a, b, changes: diffWords(a.words, b.words, OPTIONS) })
+    expect(verdict(side('', [0]), side('', [0]))).toBe('none')
+    expect(verdict(side('one two', [1]), side('one two', []))).toBe('text')
+    expect(verdict(side('one two', []), side('one two'))).toBe('same')
+    expect(verdict(side('one two', [1]), side('one three'))).toBe('changes')
+    expect(verdict(side('one two'), side('', [0]))).toBe('changes')
   })
 })

@@ -5,7 +5,7 @@ import { openBytes, pagesAsPng } from '@engine/img/picture'
 import { basename, dirname, extname, join } from 'node:path'
 import { freeName } from './freename'
 import { saveRefusal, writeStaged } from './staging'
-import { diffWords, pdfWords, textWords } from '@engine/compare'
+import { diffWords, pdfWords, picturePages, textWords } from '@engine/compare'
 import { exportOffice, type OfficeFormat } from '@engine/office'
 import { documentFonts, embeddedFaces, installedFamily, type DocFont } from '@engine/docfonts'
 import { detectFormFields, formFields, xfaKind, type FormField, type NewField } from '@engine/forms'
@@ -567,7 +567,7 @@ export class Sessions {
         const g = pageGeometry(doc, i)
         return { width: g.width, height: g.height }
       })
-      return { doc, side: { kind: 'pdf', name, pages, words: pdfWords(doc) } }
+      return { doc, side: { kind: 'pdf', name, pages, pictures: picturePages(doc), words: pdfWords(doc) } }
     }
     const left = await open(a)
     let right: Awaited<ReturnType<typeof open>>

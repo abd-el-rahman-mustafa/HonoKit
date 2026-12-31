@@ -235,6 +235,8 @@ export interface CompareSide {
   words: CompareWordInfo[]
   /** PDF: page sizes in points. */
   pages?: Array<{ width: number; height: number }>
+  /** PDF: the pages (from 0) that are pictures without text, so their words could not be compared. */
+  pictures?: number[]
   /** Text: the text itself. */
   text?: string
 }
