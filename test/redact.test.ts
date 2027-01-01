@@ -66,6 +66,51 @@ describe('redaction', () => {
     }
   })
 
+  it('finds IP addresses of both kinds whole, and nothing that only looks like one', async () => {
+    const pdf = await PDFDocument.create()
+    const font = await pdf.embedFont(StandardFonts.Helvetica)
+    const yes: Array<[string, string[]]> = [
+      ['Host 192.168.0.1, backup 8.8.8.8.', ['192.168.0.1', '8.8.8.8']],
+      ['http://10.0.0.5:8080/x and 10.1.0.0/16', ['10.0.0.5', '10.1.0.0']],
+      ['camera 192.168.001.010 log_10.0.0.7_old', ['192.168.001.010', '10.0.0.7']],
+      ['from 2001:db8::1: failed, then ::1.', ['2001:db8::1', '::1']],
+      ['full 2001:0DB8:85A3:0000:0000:8A2E:0370:7334', ['2001:0DB8:85A3:0000:0000:8A2E:0370:7334']],
+      ['IPv6:fe80::1ff:fe23:4567:890a or [fd00::5]:443', ['fe80::1ff:fe23:4567:890a', 'fd00::5']],
+      ['mapped ::ffff:192.0.2.1 and 1:2:3:4:5:6:192.0.2.1', ['::ffff:192.0.2.1', '1:2:3:4:5:6:192.0.2.1']]
+    ]
+    const no = ['256.0.0.1 or 192.168.0 or 192.168.0.1.5', 'v1.2.3.4 on 01.10.2026 at 10:20:30', 'MAC 00:1a:2b:3c:4d:5e', 'std::vector and ::', '12345::1 2001:db8::g1 2001:db8::1::2', '2001:db8:12g4:5678::9 1:2:3:4:5:6:7:8:9']
+    for (const lines of [yes.map(([l]) => l), no]) {
+      const page = pdf.addPage([500, 400])
+      lines.forEach((l, i) => page.drawText(l, { x: 30, y: 350 - i * 30, size: 12, font }))
+    }
+    const doc = openPdf(new Uint8Array(await pdf.save()))
+    try {
+      const { hits } = findToRedact(doc, { words: [], patterns: ['ip'], wholeWords: true })
+      expect(hits.filter((h) => h.page === 0).map((h) => h.text)).toEqual(yes.flatMap(([, found]) => found))
+      expect(hits.filter((h) => h.page === 1).map((h) => h.text)).toEqual([])
+    } finally {
+      free(doc)
+    }
+  })
+
+  it('finds an IP address in an Arabic line, in either digits, and removes it', async () => {
+    const { bytes } = await applyOperation(await sample(), { op: 'addText', page: 0, x: 400, y: 100, text: 'عنوان الخادم 192.168.10.25 للطوارئ\nعنوان الجهاز ١٧٢.١٦.٠.٩', size: 12 })
+    const doc = openPdf(bytes)
+    let marks: Array<{ page: number; box: [number, number, number, number]; fit: boolean }>
+    try {
+      const { hits } = findToRedact(doc, { words: [], patterns: ['ip'], wholeWords: true })
+      expect(hits.map((h) => h.text)).toContain('192.168.10.25')
+      expect(hits.map((h) => h.text)).toContain('١٧٢.١٦.٠.٩')
+      marks = hits.flatMap((h) => h.boxes.map((box) => ({ page: h.page, box, fit: true })))
+    } finally {
+      free(doc)
+    }
+    const marked = await applyOperation(bytes, { op: 'redactMark', marks })
+    const applied = await applyOperation(marked.bytes, { op: 'redactApply', fill: '#000000', sanitize: false })
+    expect(text(applied.bytes)).not.toContain('192.168')
+    expect(text(applied.bytes)).toContain('ahmed.ali@example.ae')
+  })
+
   it('the tail of a longer number is not a phone number', async () => {
     // The last groups of a social security number, a card or a reference used to match as a
     // phone number, and the start of the identifier stayed readable. A phone number is a whole

@@ -38,7 +38,7 @@ export interface RedactHit {
   context: string
 }
 
-export type RedactPattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'
+export type RedactPattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date' | 'ip'
 
 /** The months by name, in English and Arabic (as used in the Gulf and Egypt, and in the Levant), as lines are folded for patterns. */
 const MONTH =
@@ -80,7 +80,35 @@ const PATTERNS: Record<RedactPattern, RegExp> = {
       `${DAY}(?:st|nd|rd|th)?[\\s-]?(?:of |من |شهر |من شهر )?${MONTH}[.,،]?[\\s-]?(?:عام |سنة )?\\d{4}|` +
       `${MONTH}\\.? ${DAY}(?:st|nd|rd|th)?,? \\d{4})(?!\\w)`,
     'g'
-  )
+  ),
+  // A whole run of the characters an address is written with; ipRanges finds the addresses in it.
+  ip: /[a-z0-9.:]+/g
+}
+
+const OCTET = '(?:25[0-5]|2[0-4]\\d|[01]?\\d?\\d)'
+const IPV4 = `${OCTET}(?:\\.${OCTET}){3}`
+/** Not inside a longer token (v1.2.3.4) or a longer run of numbers (1.2.3.4.5). */
+const IPV4_ALONE = new RegExp(`(?<![a-z0-9]|\\d\\.)${IPV4}(?![a-z0-9]|\\.\\d)`, 'g')
+const IPV4_TAIL = new RegExp(`:${IPV4}$`)
+/** Words before the address and against it: "ipv6:2001:db8::1". One of hex digits alone could be a group. */
+const IP_LABEL = /^(?:[a-f0-9.]*[g-z][a-z0-9.]*:(?!:))+/
+
+/** An IPv6 address: eight groups, or fewer with one "::"; the last two may be written as an IPv4 address. */
+function isIpv6(text: string): boolean {
+  // "::" alone is no one's address.
+  if (text === '::') return false
+  const parts = text.replace(IPV4_TAIL, ':0:0').split('::')
+  const groups = parts.flatMap((p) => (p ? p.split(':') : []))
+  return groups.every((g) => /^[0-9a-f]{1,4}$/.test(g)) && (parts.length === 1 ? groups.length === 8 : parts.length === 2 && groups.length < 8)
+}
+
+/** The IP addresses in a run of letters, digits, dots and colons, as start and length. A port after one stays out. */
+function ipRanges(run: string): Range[] {
+  const start = IP_LABEL.exec(run)?.[0].length ?? 0
+  // A full stop or a colon after the address is punctuation.
+  const text = run.slice(start).replace(/\.+$/, '').replace(/([^:]):$/, '$1')
+  if (isIpv6(text)) return [[start, text.length]]
+  return [...run.matchAll(IPV4_ALONE)].map((m) => [m.index!, m[0].length])
 }
 
 /** Card numbers must pass the Luhn check, or every long number would be marked. */
@@ -172,6 +200,10 @@ function foldForPatterns(units: string[]): { folded: string; map: number[] } {
 function patternRanges({ folded, map }: { folded: string; map: number[] }, pattern: RedactPattern): Range[] {
   const out: Range[] = []
   for (const m of folded.matchAll(PATTERNS[pattern])) {
+    if (pattern === 'ip') {
+      for (const [at, n] of ipRanges(m[0])) out.push([map[m.index! + at]!, map[m.index! + at + n - 1]!])
+      continue
+    }
     let length = m[0].length
     if (pattern === 'card') length = cardEnd(m[0])
     if (length <= 0) continue

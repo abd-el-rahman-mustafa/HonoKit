@@ -430,7 +430,7 @@ const handlers: Record<string, (...args: unknown[]) => unknown> = {
     worker.call(
       'redactFind',
       id.parse(docId),
-      z.object({ words: z.array(z.string().max(200)).max(200), patterns: z.array(z.enum(['email', 'phone', 'emiratesId', 'iban', 'card', 'date'])).max(6), wholeWords: z.boolean() }).parse(query)
+      z.object({ words: z.array(z.string().max(200)).max(200), patterns: z.array(z.enum(['email', 'phone', 'emiratesId', 'iban', 'card', 'date', 'ip'])).max(7), wholeWords: z.boolean() }).parse(query)
     ),
   redactMarks: (docId) => worker.call('redactMarks', id.parse(docId)),
   createPdf: async (paths, combine) => {

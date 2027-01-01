@@ -596,7 +596,7 @@ export interface PowerApi {
   /** The form fields of a page (all pages without `page`). */
   formFields(id: string, page?: number): Promise<Result<FormFieldInfo[]>>
   /** Finds words or patterns to redact (Redact › Find text). */
-  redactFind(id: string, query: { words: string[]; patterns: Array<'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'>; wholeWords: boolean }): Promise<Result<RedactSearch>>
+  redactFind(id: string, query: { words: string[]; patterns: Array<'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date' | 'ip'>; wholeWords: boolean }): Promise<Result<RedactSearch>>
   /** The redaction marks waiting to be applied. */
   redactMarks(id: string): Promise<Result<Array<{ page: number; box: [number, number, number, number] }>>>
   /** Create PDF: Word, Excel, PowerPoint, web pages and text files as new PDFs (combined into one if asked). `failed`: files that could not be, the rest made all the same. */

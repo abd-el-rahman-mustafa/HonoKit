@@ -6,8 +6,8 @@ import { ToolFooter } from './common'
 import type { Key } from '../i18n'
 import type { RedactSearch } from '@shared/ipc'
 
-type Pattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date'
-const PATTERNS: Pattern[] = ['email', 'phone', 'emiratesId', 'iban', 'card', 'date']
+type Pattern = 'email' | 'phone' | 'emiratesId' | 'iban' | 'card' | 'date' | 'ip'
+const PATTERNS: Pattern[] = ['email', 'phone', 'emiratesId', 'iban', 'card', 'date', 'ip']
 const FILLS = ['#000000', '#4b5563', '#ffffff']
 
 /**
